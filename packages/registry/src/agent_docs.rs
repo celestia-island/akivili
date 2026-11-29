@@ -10,14 +10,16 @@
 //! Two facts make this worth a validator of its own:
 //!
 //! - **`execution_mode` is a closed vocabulary** — the authoritative spelling
-//!   is exactly `read` | `write` | `edge`. The plana parser is deliberately
-//!   *lenient* (its `FromStr` also accepts aliases such as `query` /
-//!   `read_only`, and is case-insensitive on the wire), but that leniency is
-//!   a parsing convenience, **not** the contract: an off-vocabulary value
-//!   (an alias, a capitalisation drift, a typo like `frobnicate`) is silently
-//!   degraded to `Read` at parse time. This validator is therefore **strict**
-//!   and rejects every non-canonical spelling, so the drift is caught in
-//!   review instead of quietly changing runtime behaviour.
+//!   is exactly `read` | `write` | `edge`. The plana `ExecutionMode` parser is
+//!   deliberately *wider* (its `FromStr` also folds the aliases `query` /
+//!   `read_only` into `Read`), but that width is a parsing convenience, **not**
+//!   the contract: an off-vocabulary value the plana parser does recognise
+//!   (an alias) parses to `Read`, and the validator exists so that narrowing
+//!   is a reviewed decision rather than something that happens silently at
+//!   parse time. This validator is therefore **strict** — exactly the three
+//!   canonical spellings, rejecting aliases and every other spelling — so a
+//!   value whose runtime meaning differs from what the author wrote is caught
+//!   in review.
 //! - **The registry never reads these files today** — `PluginManifest::validate`
 //!   only checks that the manifest's `stems` arrays name files that exist; it
 //!   is disk-agnostic and knows nothing about the markdown. This module is a
@@ -42,9 +44,10 @@ use thiserror::Error;
 /// The authoritative, **closed** set of `execution_mode` spellings.
 ///
 /// This is the contract-level vocabulary. It is intentionally narrower than
-/// what the plana `ExecutionMode` `FromStr` accepts: aliases (`query`,
-/// `read_only`) and case variants are *parse-time leniency*, and accepting
-/// them here would let silently-degraded runtime behaviour hide in review.
+/// what the plana `ExecutionMode` `FromStr` accepts: that parser additionally
+/// folds the aliases `query` and `read_only` into `Read`. Accepting them here
+/// would let a value whose runtime meaning is `Read` be written as something
+/// else and hide in review.
 pub const EXECUTION_MODE_VOCABULARY: [&str; 3] = ["read", "write", "edge"];
 
 /// Whether a markdown file describes a **tool** or a **skill**.
@@ -256,10 +259,11 @@ fn parse_front_matter(text: &str) -> Result<AgentDocFrontMatter, AgentDocError> 
     toml::from_str(&raw).map_err(|e: toml::de::Error| AgentDocError::Toml(e.to_string()))
 }
 
-/// Whether a doc stem is inside the runtime doc vocabulary. Mirrors the
-/// scepter res-tree loader's `is_doc_stem` so the validator scans exactly
-/// what the consumer loads: a stem of `bad-stem.md` or `Bad-Stem.md` is not
-/// a doc the runtime would read, so validating it would be a false negative.
+/// Whether a doc stem is inside the runtime doc vocabulary, matching the
+/// shape the runtime doc loaders enforce (lowercase, digits and `_`, ≤64
+/// chars). A stem of `bad-stem.md` or `Bad-Stem.md` is not a doc the runtime
+/// would read, so validating it would be a false negative — a violation named
+/// in a file that never loads.
 fn is_doc_stem(stem: &str) -> bool {
     !stem.is_empty()
         && stem.len() <= 64
@@ -290,11 +294,13 @@ pub fn validate_agent_doc_dir(dir: &Path, folder_name: &str) -> std::io::Result<
             Err(e) => return Err(e),
         };
 
-        // Match the runtime consumer's scope (the scepter res-tree loader):
-        // a symlink or directory is not a doc (skipped, not followed), and a
-        // stem outside the doc vocabulary is not a doc either. Reading
-        // symlinks here would validate files that live outside the plugin
-        // tree and would then be loaded by nothing — a false negative.
+        // Skip what the runtime doc loaders skip: a symlink or directory is
+        // not a doc (never followed), and a stem outside the doc vocabulary
+        // is not a doc either. Reading symlinks here would validate files that
+        // live outside the plugin tree and are loaded by nothing — naming a
+        // violation in a file that never loads. This is a partial mirror: the
+        // runtime also caps per-doc bytes and docs-per-section, which this
+        // checker does not reproduce (see the module note).
         let mut paths: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
