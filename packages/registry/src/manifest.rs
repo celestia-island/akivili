@@ -1733,15 +1733,18 @@ pub struct SceneKindSpec {
 ///
 /// Deliberately a **declaration** segment: nothing in it touches the
 /// capability vocabulary (that is the authorization axis and must not
-/// grow through twin declarations). akivili only checks that present
-/// values are non-empty; the semantics of `scheme`, `role`, `target`
-/// and `evidence` belong to the twin-aware consumer.
+/// grow through twin declarations). akivili only carries the segment
+/// through uninterpreted — it enforces the shape of what is present
+/// (unknown keys are refused) but attaches no meaning to the values, so
+/// the semantics of `scheme`, `role`, `target` and `evidence` (and
+/// whether any of them must be present) belong to the twin-aware
+/// consumer.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TwinSection {
     /// The twin / production-line scheme this declaration follows
-    /// (free kebab string). akivili only checks it is non-empty when
-    /// present — no scheme vocabulary is enforced here.
+    /// (free kebab string). akivili attaches no meaning to it here — no
+    /// scheme vocabulary is enforced, and presence is not required.
     #[serde(default)]
     pub scheme: Option<String>,
     /// The node kinds this twin mirrors, one entry per kind.

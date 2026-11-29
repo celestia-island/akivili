@@ -631,6 +631,93 @@ mod tests {
     }
 
     #[test]
+    fn out_of_vocabulary_stem_is_not_scanned() {
+        // The runtime loader (scepter's res-tree reader) skips a doc whose
+        // stem is outside the vocabulary — `bad-stem.md` is never loaded, so
+        // validating it would be a false negative. The scanner must skip it
+        // too. A well-formed doc next to it is still scanned.
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("kanban");
+        let tools = agents.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        fs::write(
+            tools.join("bad-stem.md"),
+            "+++\nname = \"nope\"\nagent = \"kanban\"\n\n[description]\n\
+             en = \"never scanned\"\n+++\n",
+        )
+        .unwrap();
+        fs::write(
+            tools.join("good_stem.md"),
+            "+++\nname = \"good_stem\"\nagent = \"kanban\"\n\n[description]\n\
+             en = \"scanned\"\n+++\n",
+        )
+        .unwrap();
+
+        let report = validate_agent_doc_dir(&agents, "kanban").unwrap();
+        assert!(
+            report.ok,
+            "the out-of-vocabulary doc must be skipped, not flagged"
+        );
+        assert!(
+            report.missing_fields.is_empty(),
+            "nothing from bad-stem.md should reach the report"
+        );
+        // Negative control: had the filter been absent, the bad-stem doc's
+        // missing `execution_mode`… no — it is a tool; instead its well-formed
+        // shape would pass and `ok` would still hold, so pin the positive side
+        // explicitly: the good doc IS scanned (a deliberate violation in it
+        // surfaces).
+        fs::write(
+            tools.join("good_stem.md"),
+            "+++\nname = \"other\"\nagent = \"kanban\"\n\n[description]\n\
+             en = \"scanned\"\n+++\n",
+        )
+        .unwrap();
+        let report = validate_agent_doc_dir(&agents, "kanban").unwrap();
+        assert!(
+            report
+                .name_mismatch
+                .iter()
+                .any(|m| m.doc.path == "tools/good_stem.md"),
+            "the in-vocabulary doc must be scanned"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_doc_is_skipped_not_followed() {
+        // The runtime loader skips a symlinked doc (it never follows one), so
+        // the validator must not read through it either — the target may live
+        // outside the plugin tree and be loaded by nothing.
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("kanban");
+        let tools = agents.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        // A well-formed doc placed OUTSIDE the plugin tree, reachable only via
+        // a symlink inside it. If the scanner followed the link it would
+        // validate (and pass) a doc the runtime never loads.
+        let outside = dir.path().join("outside.md");
+        fs::write(
+            &outside,
+            "+++\nname = \"ghost\"\nagent = \"kanban\"\n\n[description]\n\
+             en = \"never loaded\"\n+++\n",
+        )
+        .unwrap();
+        symlink(&outside, tools.join("ghost.md")).unwrap();
+
+        let report = validate_agent_doc_dir(&agents, "kanban").unwrap();
+        assert!(report.ok, "the symlinked doc must be skipped");
+        assert!(
+            !report
+                .missing_fields
+                .iter()
+                .any(|m| m.doc.path.contains("ghost")),
+            "nothing from the symlink target should reach the report"
+        );
+    }
+
+    #[test]
     fn unknown_keys_are_informational_only() {
         let dir = tempfile::tempdir().unwrap();
         let agents = dir.path().join("devops");
