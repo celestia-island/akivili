@@ -1964,6 +1964,29 @@ typo = "oops"
     }
 
     #[test]
+    fn scene_section_rejects_unknown_keys() {
+        // A typo'd key directly under `[scene]` — not inside a `[[scene.kinds]]`
+        // row — must be refused, not silently dropped. `SceneSection` carries
+        // `deny_unknown_fields` for exactly this reason: a silently-ignored
+        // key would make the declaration the author thought they wrote vanish
+        // without a trace.
+        let raw = r#"
+id = "midori-physics"
+version = "0.1.0"
+provider = "midori"
+form = "scene.native"
+
+[scene]
+node = 1
+"#;
+        let result = toml::from_str::<PluginManifest>(raw);
+        assert!(
+            result.is_err(),
+            "unknown key directly under [scene] must be refused"
+        );
+    }
+
+    #[test]
     fn scene_section_passes_through_validate_without_a_non_empty_requirement() {
         // akivili does not require kinds to be non-empty — an empty
         // [[scene]] table is legal here (the scene-aware consumer's call).
