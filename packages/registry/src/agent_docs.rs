@@ -641,14 +641,18 @@ mod tests {
         // The runtime loader (scepter's res-tree reader) skips a doc whose
         // stem is outside the vocabulary — `bad-stem.md` is never loaded, so
         // validating it would be a false negative. The scanner must skip it
-        // too. A well-formed doc next to it is still scanned.
+        // too. To make that observable, the out-of-vocabulary doc carries a
+        // **real** violation (`agent` disagrees with the folder): if the
+        // filter were relaxed to scan everything, that violation would reach
+        // the report and this test would go red. A well-formed doc next to it
+        // is still scanned.
         let dir = tempfile::tempdir().unwrap();
         let agents = dir.path().join("kanban");
         let tools = agents.join("tools");
         fs::create_dir_all(&tools).unwrap();
         fs::write(
             tools.join("bad-stem.md"),
-            "+++\nname = \"nope\"\nagent = \"kanban\"\n\n[description]\n\
+            "+++\nname = \"bad_stem\"\nagent = \"WRONGAGENT\"\n\n[description]\n\
              en = \"never scanned\"\n+++\n",
         )
         .unwrap();
@@ -659,30 +663,29 @@ mod tests {
         )
         .unwrap();
 
+        // With the filter in force the violating out-of-vocabulary doc is
+        // skipped, so nothing surfaces and the folder reads clean.
         let report = validate_agent_doc_dir(&agents, "kanban").unwrap();
         assert!(
             report.ok,
             "the out-of-vocabulary doc must be skipped, not flagged"
         );
         assert!(
-            report.missing_fields.is_empty(),
+            report.agent_mismatch.is_empty(),
             "nothing from bad-stem.md should reach the report"
         );
-        // Negative control: had the filter been absent, the bad-stem doc's
-        // missing `execution_mode`… no — it is a tool; instead its well-formed
-        // shape would pass and `ok` would still hold, so pin the positive side
-        // explicitly: the good doc IS scanned (a deliberate violation in it
-        // surfaces).
+        // Negative control: the good doc IS scanned. A violation in it
+        // surfaces, proving the folder was actually walked.
         fs::write(
             tools.join("good_stem.md"),
-            "+++\nname = \"other\"\nagent = \"kanban\"\n\n[description]\n\
+            "+++\nname = \"good_stem\"\nagent = \"WRONGAGENT\"\n\n[description]\n\
              en = \"scanned\"\n+++\n",
         )
         .unwrap();
         let report = validate_agent_doc_dir(&agents, "kanban").unwrap();
         assert!(
             report
-                .name_mismatch
+                .agent_mismatch
                 .iter()
                 .any(|m| m.doc.path == "tools/good_stem.md"),
             "the in-vocabulary doc must be scanned"
