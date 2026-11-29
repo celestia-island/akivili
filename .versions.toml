@@ -3,3 +3,10 @@
 # (0.2.23/0.2.23); a release commit must bump both slots in lockstep or the
 # gate goes red (ledger #19, devtools #227).
 cargo_npm = "lockstep"
+
+[track]
+# The cargo line, pinned. With the baseline inferred from the root Cargo.toml,
+# a change to that one line agrees with its own baseline and the gate stays
+# green (workspace survey 2026-11-29, ledger L14352). A release that moves the
+# root version moves this pin in the same commit.
+cargo = "0.5.0"
