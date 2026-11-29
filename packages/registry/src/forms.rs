@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 /// - [`FormKind::WebVueModule`] — F4, a Vue3 + TSX + SCSS webui module.
 /// - [`FormKind::WebResource`] — F4, a declarative web resource
 ///   (style/theme/token payloads; never executes code).
+/// - [`FormKind::SceneNative`] — a midori scene plugin statically linked
+///   into the engine binary. It interprets the scene node kinds it
+///   declares in `[[scene.kinds]]` (see [`crate::manifest`]); it is not
+///   loaded by a host the way the forms above are, so this spelling
+///   exists so a manifest stays loadable and classifiable by an akivili
+///   host even though the plugin itself ships inside the renderer.
 /// - [`FormKind::SystemHost`] — the host binary itself (the thing that
 ///   initializes the entire system). Requires `class = "system"` on the
 ///   manifest; upgrade mode is cold (or rolling via self-handover for
@@ -35,6 +41,8 @@ pub enum FormKind {
     WebVueModule,
     #[serde(rename = "web.resource")]
     WebResource,
+    #[serde(rename = "scene.native")]
+    SceneNative,
     #[serde(rename = "system.host")]
     SystemHost,
 }
@@ -48,6 +56,7 @@ impl FormKind {
             Self::ScriptTs => "script.ts",
             Self::WebVueModule => "web.vue-module",
             Self::WebResource => "web.resource",
+            Self::SceneNative => "scene.native",
             Self::SystemHost => "system.host",
         }
     }
@@ -71,6 +80,7 @@ mod tests {
             ("script.ts", FormKind::ScriptTs),
             ("web.vue-module", FormKind::WebVueModule),
             ("web.resource", FormKind::WebResource),
+            ("scene.native", FormKind::SceneNative),
             ("system.host", FormKind::SystemHost),
         ] {
             let parsed: FormKind = serde_json::from_str(&format!("\"{wire}\"")).expect(wire);

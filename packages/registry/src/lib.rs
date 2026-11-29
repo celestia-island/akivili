@@ -96,6 +96,7 @@
 //! and avoiding tokio keeps the crate consumable from any runtime.
 
 pub mod acceptance;
+pub mod agent_docs;
 pub mod audit;
 pub mod capabilities;
 pub mod cli;
@@ -115,6 +116,10 @@ pub mod store;
 pub mod trust;
 
 pub use acceptance::{AttachmentAcceptance, HostAcceptance, KindFilter};
+pub use agent_docs::{
+    AgentDoc, AgentDocError, AgentDocRef, AgentDocReport, DocKind, EXECUTION_MODE_VOCABULARY,
+    ExecutionModeIssue, FieldIssue, IdentityIssue, UnknownKeyIssue,
+};
 pub use audit::{AuditEvent, AuditLog};
 pub use capabilities::{Capability, VOCABULARY};
 pub use error::{RegistryError, RegistryResult};
@@ -123,10 +128,10 @@ pub use forms::FormKind;
 pub use handle::{LocalRegistration, ResourceHandle};
 pub use kinds::ResourceKind;
 pub use manifest::{
-    AttachmentEntry, ConfigSection, ContractRef, MigrationEngine, MigrationEntry, MinTrust,
-    PLATFORM_END_VOCABULARY, Payload, PluginManifest, ResourceEntry, RollbackPolicy, SCHEMA,
-    Surface, SystemSection, TrustSection, UnknownVersionPolicy, UpgradeMode, UpgradeSection,
-    UpgradeStrategy, Venue,
+    AttachmentEntry, ConfigSection, ContractRef, FormalSection, MigrationEngine, MigrationEntry,
+    MinTrust, PLATFORM_END_VOCABULARY, Payload, PluginManifest, ResourceEntry, RollbackPolicy,
+    SCHEMA, SceneKindSpec, SceneSection, Surface, SystemSection, TrustSection, TwinKindSpec,
+    TwinSection, UnknownVersionPolicy, UpgradeMode, UpgradeSection, UpgradeStrategy, Venue,
 };
 pub use pack::{PackError, PackReport, ResolvedKey, SIGNING_KEY_ENV};
 pub use registry::{DEFAULT_MAX_PAYLOAD_BYTES, Registry, RegistryOptions};
