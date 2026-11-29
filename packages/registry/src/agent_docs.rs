@@ -256,6 +256,18 @@ fn parse_front_matter(text: &str) -> Result<AgentDocFrontMatter, AgentDocError> 
     toml::from_str(&raw).map_err(|e: toml::de::Error| AgentDocError::Toml(e.to_string()))
 }
 
+/// Whether a doc stem is inside the runtime doc vocabulary. Mirrors the
+/// scepter res-tree loader's `is_doc_stem` so the validator scans exactly
+/// what the consumer loads: a stem of `bad-stem.md` or `Bad-Stem.md` is not
+/// a doc the runtime would read, so validating it would be a false negative.
+fn is_doc_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem.len() <= 64
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// Validate every `.md` under `<dir>/tools/` and `<dir>/skills/` against the
 /// folder's own name.
 ///
@@ -278,9 +290,22 @@ pub fn validate_agent_doc_dir(dir: &Path, folder_name: &str) -> std::io::Result<
             Err(e) => return Err(e),
         };
 
+        // Match the runtime consumer's scope (the scepter res-tree loader):
+        // a symlink or directory is not a doc (skipped, not followed), and a
+        // stem outside the doc vocabulary is not a doc either. Reading
+        // symlinks here would validate files that live outside the plugin
+        // tree and would then be loaded by nothing — a false negative.
         let mut paths: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .filter(|p| {
+                p.extension().and_then(|e| e.to_str()) == Some("md")
+                    && std::fs::symlink_metadata(p)
+                        .map(|m| m.is_file())
+                        .unwrap_or(false)
+                    && p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(is_doc_stem)
+            })
             .collect();
         paths.sort();
         for path in paths {
@@ -320,8 +345,10 @@ fn validate_one(
             report.missing_front_matter.push(reference);
             return Ok(());
         }
-        // A malformed `execution_mode` must still surface as a bad value, not
-        // a parse error, so the offender is named by value in the report.
+        // A doc whose front matter is not valid TOML has no usable block: its
+        // other fields cannot be read, so record it and stop. (A bad
+        // `execution_mode` is a different case — it parses fine as TOML and is
+        // named by value in `bad_execution_mode` further down.)
         Err(AgentDocError::Toml(_)) => {
             report.missing_front_matter.push(reference);
             return Ok(());

@@ -173,9 +173,11 @@ pub struct PluginManifest {
     /// optional table (like `[trust]` / `[config]` / `[scene]`), not an
     /// array-of-tables, so `[[twin]]` would not deserialize into
     /// `Option<TwinSection>`. This is a DECLARATION segment, not an
-    /// authorization axis: nothing here widens capabilities, and
-    /// akivili only checks non-emptiness of the values it sees
-    /// (no vocabulary is enforced). Absent `[twin]` = `None`.
+    /// authorization axis: nothing here widens capabilities, and akivili
+    /// only carries it through uninterpreted — it enforces the shape of
+    /// what is present (unknown keys are refused) but attaches no meaning
+    /// to the values, deferring that to the scene-aware consumer. Absent
+    /// `[twin]` = `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twin: Option<TwinSection>,
 }
@@ -2062,6 +2064,53 @@ evidnce = "sim/run-42.convergence"
         assert!(
             result.is_err(),
             "unknown key in [twin.formal] must be refused"
+        );
+    }
+
+    #[test]
+    fn twin_section_rejects_unknown_keys() {
+        // A typo'd key directly under `[twin]` — not inside a `[[twin.kinds]]`
+        // row — must be refused, not silently dropped. `TwinSection` carries
+        // `deny_unknown_fields` for the same reason `SceneSection` does: a
+        // silently-ignored key makes the declaration the author thought they
+        // wrote vanish without a trace.
+        let raw = r#"
+id = "acme-line-twin"
+version = "0.1.0"
+provider = "acme"
+form = "web.resource"
+
+[twin]
+scheme = "line-alpha"
+shceme = "typo"
+"#;
+        let result = toml::from_str::<PluginManifest>(raw);
+        assert!(
+            result.is_err(),
+            "unknown key directly under [twin] must be refused"
+        );
+    }
+
+    #[test]
+    fn twin_kinds_reject_unknown_keys() {
+        let raw = r#"
+id = "acme-line-twin"
+version = "0.1.0"
+provider = "acme"
+form = "web.resource"
+
+[twin]
+scheme = "line-alpha"
+
+[[twin.kinds]]
+kind = "physics.body"
+role = "mirror"
+typo = "oops"
+"#;
+        let result = toml::from_str::<PluginManifest>(raw);
+        assert!(
+            result.is_err(),
+            "unknown key in [[twin.kinds]] must be refused"
         );
     }
 
