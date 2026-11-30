@@ -1963,6 +1963,46 @@ node = 1
     }
 
     #[test]
+    fn scene_and_twin_boundaries_are_documented_and_pinned() {
+        // akivili #121 residual S3: `[scene]` and `[twin]` are both OPTIONAL
+        // and neither requires content, so `None`, `Some(empty)` and
+        // `Some(populated)` are three distinct wire states that `validate`
+        // deliberately treats alike. This pins that boundary so the
+        // "declared nothing" vs "did not declare" distinction stays a
+        // consumer's decision (a scene-aware host, or the loader's channel
+        // table from akivili #126) rather than something this crate decides.
+        let mut m = baseline();
+
+        // (1) neither section present
+        assert!(m.validate().is_ok());
+        assert!(m.scene.is_none() && m.twin.is_none());
+
+        // (2) present but empty — legal here, and distinct on the wire
+        m.scene = Some(SceneSection { kinds: Vec::new() });
+        m.twin = Some(TwinSection {
+            scheme: None,
+            kinds: Vec::new(),
+            formal: None,
+        });
+        assert!(m.validate().is_ok());
+        let toml_text = toml::to_string_pretty(&m).expect("serialize");
+        assert!(
+            toml_text.contains("[scene]") && toml_text.contains("[twin]"),
+            "an empty-but-present section must stay visible on the wire: {toml_text}"
+        );
+
+        // (3) populated — still legal
+        m.scene = Some(SceneSection {
+            kinds: vec![SceneKindSpec {
+                kind: "a.b".into(),
+                summary: "s".into(),
+                space: None,
+            }],
+        });
+        assert!(m.validate().is_ok());
+    }
+
+    #[test]
     fn scene_section_passes_through_validate_without_a_non_empty_requirement() {
         // akivili does not require kinds to be non-empty — an empty
         // [[scene]] table is legal here (the scene-aware consumer's call).
