@@ -64,9 +64,9 @@ jobs:
           fi
           echo "Publishing version $HAVE for: $CRATES"
 
-  # ── Package check: what exactly will be uploaded ────────────────────────-
+  # ── Package inventory: what exactly will be uploaded ────────────────────────
   package-check:
-    name: Package check
+    name: Package inventory
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: verify-version
@@ -77,13 +77,20 @@ jobs:
       # dependencies). Packaging here would be checked against crates.io as
       # it is BEFORE this run: a crate that takes a path+version edge on a
       # workspace sibling released in the same run (`akivili-registry` →
-      # `akivili-contract`, 0.6.0) fails with "no matching package named
-      # … found, location searched: crates.io index" — the v0.6.0 tag run
-      # (46415397560) died exactly there. The real dry-run lives in the
+      # `akivili-contract`, 0.6.0) fails with
+      # "no matching package named `akivili-contract` found" — the v0.6.0 tag
+      # run (46415397560) died exactly there. The real dry-run lives in the
       # publish loop, per crate, in dependency order, after its siblings
       # are on the index.
-      - name: List every crate's package contents
+      - name: Resolve the workspace and list every crate's package contents
         run: |
+          # Workspace resolution without the registry: `--list` reads each
+          # manifest but does not resolve the dependency graph (Cargo.lock is
+          # not tracked here), so a `foo.workspace = true` with no
+          # `[workspace.dependencies].foo`, a dropped member or a sync error
+          # would otherwise surface only inside the token-bearing publish
+          # loop. `cargo metadata --no-deps` catches those before the token.
+          cargo metadata --no-deps --format-version 1 >/dev/null
           for crate in $CRATES; do
             cargo package -p "$crate" --list
           done
