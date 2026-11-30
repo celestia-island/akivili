@@ -163,7 +163,10 @@ const MANIFEST_ONLY_SECTIONS: [&str; 14] = [
     "migrations",
     "upgrade",
     "trust",
-    "requires_contract",
+    // `requires-contract` is the one PluginManifest field whose TOML key
+    // differs from its Rust name (a lone `#[serde(rename)]`), so the TOML
+    // spelling goes here even though the Rust field is `requires_contract`.
+    "requires-contract",
 ];
 
 /// One `[[plugin]]` table — the config-side **listing** view of
@@ -184,7 +187,7 @@ const MANIFEST_ONLY_SECTIONS: [&str; 14] = [
 /// | `form` | carried (5 spellings; `scene.native` refused, see below) | — |
 /// | `capabilities` | carried (closed vocabulary) | — |
 /// | `scene` / `twin` | refused | refused |
-/// | `agents` / `agent_tools` / `installs` / `mcp_servers` / `permissions` / `attachments` / `resources` / `dependencies` / `migrations` / `upgrade` / `trust` / `requires_contract` | refused | refused |
+/// | `agents` / `agent_tools` / `installs` / `mcp_servers` / `permissions` / `attachments` / `resources` / `dependencies` / `migrations` / `upgrade` / `trust` / `requires-contract` | refused | refused |
 /// | `description` / `class` / `platforms` / `venue` / `title_i18n` / `description_i18n` / `config` / `system` | refused | tolerated-but-ignored (a host's own namespace may collide; the lane never reads them) |
 /// | `schema` | forced to the host's `SCHEMA` on conversion | — |
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1411,6 +1414,18 @@ provider = "official"
         root_manifest_section_is_refused_not_dropped(
             "\n[[plugin]]\nid = \"agent-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[[agents]]\nfolder = \"acme\"\nname = \"Acme\"\n",
             "agents",
+        );
+    }
+
+    #[test]
+    fn root_requires_contract_is_refused_under_its_toml_spelling() {
+        // `requires-contract` is the one manifest field whose TOML key
+        // differs from its Rust name (a lone serde rename) — the guard must
+        // match the TOML spelling, or this section stays silently dropped
+        // at the root: exactly the #125 defect class this PR closes.
+        root_manifest_section_is_refused_not_dropped(
+            "\n[[plugin]]\nid = \"contract-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[[requires-contract]]\nname = \"x\"\n",
+            "requires-contract",
         );
     }
 
