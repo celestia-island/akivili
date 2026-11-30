@@ -181,8 +181,9 @@ fn check_version(plugin_id: &str, version: u32) -> std::result::Result<(), Plugi
 }
 
 /// Validates `plugin_id` against the shared plugin-id charset
-/// (`akivili_contract::is_plugin_id`, `^[a-z0-9][a-z0-9-]*$` — the same
-/// function the registry's manifest validator uses, not a private copy). Ids
+/// (`akivili_contract::is_plugin_id`, `^[a-z0-9][a-z0-9-]*$` — the one
+/// function the manifest validator, the dependency validator and the
+/// mesh-target check all use; not a private copy). Ids
 /// become path segments under the data root, so traversal-shaped ids (`..`,
 /// `/`, absolute) are rejected fail-closed instead of escaping the root.
 fn check_plugin_id(plugin_id: &str) -> std::result::Result<(), PluginStoreError> {

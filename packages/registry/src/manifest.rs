@@ -2008,10 +2008,13 @@ form = "web.resource"
 folder = "office"
 name = "Office"
 description_i18n = { en = "Office suite" }
-tools = ["doc.read"]
-skills = ["weekly-report"]
+tools = ["doc_read"]
+skills = ["weekly_report"]
 typo = "oops"
 "#;
+        // Stems use the capability vocabulary (`^[a-z0-9_]+$`), so the fixture
+        // is otherwise a VALID manifest: with the `typo` line removed it parses
+        // AND validates, which makes the unknown key the only reason it fails.
         let err = toml::from_str::<PluginManifest>(raw)
             .expect_err("unknown key in [[agents]] must be refused");
         assert!(err.to_string().contains("typo"), "{err}");
