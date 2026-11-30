@@ -633,13 +633,17 @@ fn is_valid_contract_ref(raw: &str) -> bool {
     let Some((path, world_ver)) = rest.split_once('/') else {
         return false;
     };
-    if path.is_empty() || !path.split('.').all(|seg| !seg.is_empty() && is_kebab(seg)) {
+    if path.is_empty()
+        || !path
+            .split('.')
+            .all(|seg| !seg.is_empty() && akivili_contract::is_kebab(seg))
+    {
         return false;
     }
     let Some((world, ver)) = world_ver.split_once('@') else {
         return false;
     };
-    is_kebab(world) && is_dotted_two_digit_version(ver)
+    akivili_contract::is_kebab(world) && is_dotted_two_digit_version(ver)
 }
 
 /// `major.minor` with no leading zeros (a WIT world version).
@@ -647,13 +651,7 @@ fn is_dotted_two_digit_version(ver: &str) -> bool {
     let Some((major, minor)) = ver.split_once('.') else {
         return false;
     };
-    is_numeric_identifier(major) && is_numeric_identifier(minor)
-}
-
-fn is_kebab(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    akivili_contract::is_numeric_identifier(major) && akivili_contract::is_numeric_identifier(minor)
 }
 
 impl std::fmt::Display for ContractRef {
@@ -735,13 +733,13 @@ impl PluginManifest {
                 self.schema
             )));
         }
-        if !is_valid_id(&self.id) {
+        if !akivili_contract::is_plugin_id(&self.id) {
             return Err(RegistryError::InvalidManifest(format!(
                 "id '{}' must match ^[a-z0-9][a-z0-9-]*$",
                 self.id
             )));
         }
-        if !is_valid_semver(&self.version) {
+        if !akivili_contract::is_semver(&self.version) {
             return Err(RegistryError::InvalidManifest(format!(
                 "version '{}' must be SemVer (MAJOR.MINOR.PATCH with optional prerelease/build)",
                 self.version
@@ -965,7 +963,7 @@ impl PluginManifest {
                 self.mcp_servers.iter().map(|s| s.id.as_str()).collect();
 
             for server in &self.mcp_servers {
-                if !is_valid_id(&server.id) || server.id.len() > 64 {
+                if !akivili_contract::is_plugin_id(&server.id) || server.id.len() > 64 {
                     return Err(RegistryError::InvalidManifest(format!(
                         "mcp server id '{}' must match ^[a-z0-9][a-z0-9-]*$ (<= 64 chars)",
                         server.id
@@ -1186,7 +1184,7 @@ impl PluginManifest {
                 }
                 let mut seen_ids = std::collections::BTreeSet::new();
                 for install in &self.installs {
-                    if !is_valid_id(&install.id) || install.id.len() > 64 {
+                    if !akivili_contract::is_plugin_id(&install.id) || install.id.len() > 64 {
                         return Err(RegistryError::InvalidManifest(format!(
                             "install id '{}' must match ^[a-z0-9][a-z0-9-]*$ (<= 64 chars)",
                             install.id
@@ -1331,69 +1329,42 @@ impl PluginManifest {
                 }
             }
         }
+
+        // Locale-tag keys. Every `*_i18n` map is keyed by a BCP-47 tag in its
+        // canonical casing; a misspelled or wrongly-cased key parses fine and
+        // simply never matches a lookup, so the translation goes missing
+        // without a sound. One shared primitive (the contract crate) judges
+        // all four maps, so the rule cannot drift between them.
+        fn check_i18n<'a>(
+            section: &str,
+            keys: impl Iterator<Item = &'a String>,
+        ) -> RegistryResult<()> {
+            for key in keys {
+                if !akivili_contract::is_locale_tag(key) {
+                    return Err(RegistryError::InvalidManifest(format!(
+                        "{section} key {key:?} is not a canonical BCP-47 locale tag \
+                         (expected a shape like \"en\", \"zh-Hans\", \"pt-BR\")"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        check_i18n("title_i18n", self.title_i18n.keys())?;
+        check_i18n("description_i18n", self.description_i18n.keys())?;
+        for agent in &self.agents {
+            check_i18n(
+                &format!("[[agents]] '{}' description_i18n", agent.folder),
+                agent.description_i18n.keys(),
+            )?;
+        }
+        for permission in &self.permissions {
+            check_i18n(
+                &format!("[[permissions]] '{}' description_i18n", permission.path),
+                permission.description_i18n.keys(),
+            )?;
+        }
         Ok(())
     }
-}
-
-/// Checks the `^[a-z0-9][a-z0-9-]*$` plugin id syntax.
-fn is_valid_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-/// Checks a SemVer string: `MAJOR.MINOR.PATCH` with optional
-/// `-prerelease` and `+build` metadata, per semver.org (numeric core
-/// identifiers without leading zeros; alphanumeric prerelease/build
-/// dot-segments; only purely-numeric prerelease segments forbid leading
-/// zeros).
-fn is_valid_semver(version: &str) -> bool {
-    let (core_pre, build) = match version.split_once('+') {
-        Some((head, tail)) => (head, Some(tail)),
-        None => (version, None),
-    };
-    let (core, pre) = match core_pre.split_once('-') {
-        Some((head, tail)) => (head, Some(tail)),
-        None => (core_pre, None),
-    };
-    let mut core_count = 0usize;
-    for segment in core.split('.') {
-        core_count += 1;
-        if !is_numeric_identifier(segment) {
-            return false;
-        }
-    }
-    if core_count != 3 {
-        return false;
-    }
-    if let Some(pre) = pre {
-        let valid_seg = |seg: &str| {
-            !seg.is_empty()
-                && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && (seg.bytes().any(|b| !b.is_ascii_digit()) || is_numeric_identifier(seg))
-        };
-        if !pre.split('.').all(valid_seg) {
-            return false;
-        }
-    }
-    if let Some(build) = build {
-        let valid_seg = |seg: &str| {
-            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        };
-        if !build.split('.').all(valid_seg) {
-            return false;
-        }
-    }
-    true
-}
-
-/// A numeric SemVer identifier: non-empty digits, no leading zeros (`0`
-/// itself is fine).
-fn is_numeric_identifier(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s.len() == 1 || !s.starts_with('0'))
 }
 
 // ── upgrade-strategy declaration ─────────────────────────────────────────
@@ -2369,6 +2340,103 @@ requires-contract = ["celestia:panel/host@0.1", "celestia:kv/host@0.2"]
                 "'{bad}' must fail SemVer validation"
             );
         }
+    }
+
+    #[test]
+    fn i18n_keys_must_be_canonical_locale_tags() {
+        let mut manifest = baseline();
+
+        // Every key the official plugin corpus uses parses and validates clean.
+        for good in [
+            "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt", "ru", "ar",
+        ] {
+            manifest.title_i18n = BTreeMap::from([(good.into(), "t".into())]);
+            manifest.description_i18n = BTreeMap::from([(good.into(), "d".into())]);
+            manifest
+                .validate()
+                .unwrap_or_else(|e| panic!("'{good}' is a valid locale key: {e}"));
+        }
+
+        // Wrong casing, separators, wildcards and malformed shapes are refused,
+        // and the error names the offending map and key.
+        for bad in [
+            "EN", "zh-hans", "ZH-Hans", "en_US", "en US", "*", "en-", "engl", "123",
+        ] {
+            manifest.title_i18n = BTreeMap::from([(bad.into(), "t".into())]);
+            let err = manifest
+                .validate()
+                .expect_err(&format!("'{bad}' must be refused"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("title_i18n") && msg.contains(&format!("{bad:?}")),
+                "error must name the map and the key, got: {msg}"
+            );
+        }
+        manifest.title_i18n = BTreeMap::new();
+
+        manifest.description_i18n = BTreeMap::from([("pt-br".into(), "d".into())]);
+        let err = manifest
+            .validate()
+            .expect_err("a lowercase region must be refused");
+        assert!(
+            err.to_string().contains("description_i18n key \"pt-br\""),
+            "got: {err}"
+        );
+
+        manifest.description_i18n = BTreeMap::new();
+        manifest.validate().expect("empty maps are fine");
+    }
+
+    #[test]
+    fn agent_and_permission_i18n_keys_are_judged_by_the_same_rule() {
+        let mut manifest = baseline();
+
+        // Agent roster descriptions: a well-formed entry passes, one
+        // wrongly-cased key fails and the error names the agent folder.
+        manifest.agents = vec![AgentEntry {
+            folder: "acme".into(),
+            name: "Acme".into(),
+            description_i18n: BTreeMap::from([
+                ("en".into(), "d".into()),
+                ("zh-Hans".into(), "d".into()),
+            ]),
+            tools: Vec::new(),
+            skills: Vec::new(),
+        }];
+        manifest.validate().expect("canonical agent i18n keys pass");
+        manifest.agents[0]
+            .description_i18n
+            .insert("zh-hans".into(), "d".into());
+        let err = manifest
+            .validate()
+            .expect_err("a wrongly-cased agent i18n key must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("[[agents]] 'acme' description_i18n") && msg.contains("\"zh-hans\""),
+            "error must name the agent folder and the key, got: {msg}"
+        );
+        manifest.agents = Vec::new();
+
+        // Permission descriptions: same rule, error names the permission path.
+        manifest.permissions = vec![permission("plugin.acme.export")];
+        manifest.permissions[0]
+            .description_i18n
+            .insert("pt-BR".into(), "d".into());
+        manifest
+            .validate()
+            .expect("a canonical extra permission i18n key passes");
+        manifest.permissions[0]
+            .description_i18n
+            .insert("en_US".into(), "d".into());
+        let msg = manifest
+            .validate()
+            .expect_err("an underscored permission i18n key must fail")
+            .to_string();
+        assert!(
+            msg.contains("[[permissions]] 'plugin.acme.export' description_i18n")
+                && msg.contains("\"en_US\""),
+            "error must name the permission path and the key, got: {msg}"
+        );
     }
 
     #[test]

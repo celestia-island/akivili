@@ -1,0 +1,13 @@
+[package]
+name = "akivili-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared contract-syntax primitives — plugin id, SemVer, kebab, dotted kind, and locale tag — the single home for rules every manifest, scene document, and agent doc lean on"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[dependencies]

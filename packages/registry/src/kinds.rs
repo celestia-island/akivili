@@ -40,7 +40,7 @@ pub struct ResourceKind(String);
 impl ResourceKind {
     /// Validates `kind` against the kind syntax and returns the tag.
     pub fn new(kind: &str) -> RegistryResult<Self> {
-        if is_valid_kind_syntax(kind) {
+        if akivili_contract::is_kind_syntax(kind) {
             Ok(Self(kind.to_string()))
         } else {
             Err(RegistryError::InvalidResourceKind(kind.to_string()))
@@ -51,26 +51,6 @@ impl ResourceKind {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-/// Checks the `^[a-z0-9-]+(\.[a-z0-9-]+)+$` syntax without a regex engine.
-fn is_valid_kind_syntax(kind: &str) -> bool {
-    let mut segment_len = 0usize;
-    let mut segment_count = 0usize;
-    for ch in kind.chars() {
-        match ch {
-            '.' => {
-                if segment_len == 0 {
-                    return false; // empty segment (leading dot or "..")
-                }
-                segment_count += 1;
-                segment_len = 0;
-            }
-            c if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' => segment_len += 1,
-            _ => return false,
-        }
-    }
-    segment_count >= 1 && segment_len > 0 // at least 2 segments, none empty
 }
 
 impl std::fmt::Display for ResourceKind {

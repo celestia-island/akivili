@@ -126,36 +126,24 @@ fn is_valid_capability(raw: &str) -> bool {
         CAP_HTTP_EGRESS => is_host(param),
         // `<domain>.<op>` — two kebab segments.
         CAP_DB_CONTRACT => match param.split_once('.') {
-            Some((domain, op)) => is_kebab(domain) && is_kebab(op),
+            Some((domain, op)) => {
+                akivili_contract::is_kebab(domain) && akivili_contract::is_kebab(op)
+            }
             None => false,
         },
         // One kebab domain segment.
-        CAP_DB_QUERY => is_kebab(param),
+        CAP_DB_QUERY => akivili_contract::is_kebab(param),
         // One plugin-id/service-name target.
-        CAP_MESH_CALL | CAP_MESH_SEND => is_target(param),
+        CAP_MESH_CALL | CAP_MESH_SEND => akivili_contract::is_plugin_id(param),
         // Dotted kebab topic segments.
         CAP_MESH_SUBSCRIBE => {
-            !param.is_empty() && param.split('.').all(|seg| !seg.is_empty() && is_kebab(seg))
+            !param.is_empty()
+                && param
+                    .split('.')
+                    .all(|seg| !seg.is_empty() && akivili_contract::is_kebab(seg))
         }
         _ => false,
     }
-}
-
-/// `[a-z0-9-]+` (non-empty; used for domains, ops, worlds, topics).
-fn is_kebab(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-/// `[a-z0-9][a-z0-9-]*` — plugin ids and mesh targets (must start alnum).
-fn is_target(s: &str) -> bool {
-    let mut bytes = s.bytes();
-    match bytes.next() {
-        Some(b) if b.is_ascii_lowercase() || b.is_ascii_digit() => {}
-        _ => return false,
-    }
-    bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A lowercase hostname: `[a-z0-9.-]` (labels may not be empty).
