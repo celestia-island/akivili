@@ -173,6 +173,7 @@ impl ConfigManifest {
             Some("script.ts") => akivili_registry::FormKind::ScriptTs,
             Some("web.vue-module") => akivili_registry::FormKind::WebVueModule,
             Some("web.resource") => akivili_registry::FormKind::WebResource,
+            Some("scene.native") => akivili_registry::FormKind::SceneNative,
             Some(other) => {
                 return Err(LoaderError::Source(format!(
                     "config plugin '{}' has unknown form '{other}'",
@@ -1265,6 +1266,7 @@ provider = "official"
             ("script.ts", akivili_registry::FormKind::ScriptTs),
             ("web.vue-module", akivili_registry::FormKind::WebVueModule),
             ("web.resource", akivili_registry::FormKind::WebResource),
+            ("scene.native", akivili_registry::FormKind::SceneNative),
         ] {
             let text = format!(
                 "\n[[plugin]]\nid = \"form-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"{spelling}\"\n"

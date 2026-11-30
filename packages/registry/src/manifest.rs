@@ -155,6 +155,31 @@ pub struct PluginManifest {
     /// compatible).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<PermissionEntry>,
+    /// Scene-node-kind declarations (manifest `[[scene.kinds]]`) — the
+    /// pass-through segment a midori scene plugin uses to state which
+    /// node kinds it owns (e.g. `kind = "physics.body"` with a short
+    /// `summary` and an optional `space`). akivili only carries the
+    /// segment through untouched: it does NOT require `kinds` to be
+    /// non-empty (that is the scene-aware consumer's call), it only
+    /// guarantees the shape parses and unknown keys are refused.
+    /// Absent `[scene]` = `None` (fully backward compatible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<SceneSection>,
+    /// Digital-twin / formal-verification declarations (manifest
+    /// `[twin]` plus its nested `[[twin.kinds]]` and `[twin.formal]`) — a
+    /// minimal contract skeleton letting a production scheme name the
+    /// twin it follows, the node kinds it mirrors and the evidence
+    /// channel that backs its invariants. The segment is a single
+    /// optional table (like `[trust]` / `[config]` / `[scene]`), not an
+    /// array-of-tables, so `[[twin]]` would not deserialize into
+    /// `Option<TwinSection>`. This is a DECLARATION segment, not an
+    /// authorization axis: nothing here widens capabilities, and akivili
+    /// only carries it through uninterpreted — it enforces the shape of
+    /// what is present (unknown keys are refused) but attaches no meaning
+    /// to the values, deferring that to the scene-aware consumer. Absent
+    /// `[twin]` = `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twin: Option<TwinSection>,
 }
 
 /// Cap on one agent's declared `tools`/`skills` stems — mirrors the
@@ -687,6 +712,8 @@ impl Default for PluginManifest {
             installs: Vec::new(),
             mcp_servers: Vec::new(),
             permissions: Vec::new(),
+            scene: None,
+            twin: None,
         }
     }
 }
@@ -722,7 +749,7 @@ impl PluginManifest {
         }
         let Some(form) = self.form else {
             return Err(RegistryError::InvalidManifest(
-                "a 'form' field is required (wasm.component / process.rpc / script.ts / web.vue-module / web.resource / system.host)"
+                "a 'form' field is required (wasm.component / process.rpc / script.ts / web.vue-module / web.resource / scene.native / system.host)"
                     .to_string(),
             ));
         };
@@ -1654,6 +1681,112 @@ pub struct SystemSection {
     pub artifact: Option<String>,
 }
 
+// ── scene node-kind declaration (pass-through) ───────────────────────────
+
+/// The `[scene]` section: a midori scene plugin's declaration of which
+/// scene node kinds it owns (manifest `[[scene.kinds]]`).
+///
+/// This is a **pass-through** segment. akivili parses it so the manifest
+/// stays loadable on a host that does not itself render scenes, and it
+/// refuses unknown keys so a typo (`kinds` spelled `node`) cannot
+/// silently drop a declaration. akivili does **not** enforce that
+/// `kinds` is non-empty — whether a scene plugin must declare at least
+/// one kind is a scene-aware consumer's rule (midori's), not the
+/// registry's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneSection {
+    /// The scene node kinds this plugin owns. Empty default = the
+    /// plugin declares no kinds (legal at the akivili layer).
+    #[serde(default)]
+    pub kinds: Vec<SceneKindSpec>,
+}
+
+/// One scene node kind declared under `[[scene.kinds]]`.
+///
+/// `kind` follows the same dotted/kebab shape as the rest of the
+/// manifest's kind strings (e.g. `physics.body`, `nav.mesh`); akivili
+/// carries it through without interpreting it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneKindSpec {
+    /// The node kind this plugin owns (free string, dotted-kebab by
+    /// convention).
+    pub kind: String,
+    /// A one-line human-readable summary of what the kind means.
+    pub summary: String,
+    /// Optional space / coordinate-domain the kind lives in (free
+    /// string; the scene-aware consumer decides what it means).
+    #[serde(default)]
+    pub space: Option<String>,
+}
+
+// ── digital-twin / formal-verification declaration ───────────────────────
+
+/// The `[twin]` section: a digital-twin / formal-verification
+/// declaration — the smallest contract skeleton for "this production
+/// scheme ships a twin, and here is the evidence channel behind its
+/// invariants". Wire shape: a single optional top-level `[twin]` table
+/// (mirroring `[trust]` / `[config]` / `[scene]`), the mirrored kinds
+/// under `[[twin.kinds]]`, and the verification facility under
+/// `[twin.formal]`.
+///
+/// Deliberately a **declaration** segment: nothing in it touches the
+/// capability vocabulary (that is the authorization axis and must not
+/// grow through twin declarations). akivili only carries the segment
+/// through uninterpreted — it enforces the shape of what is present
+/// (unknown keys are refused) but attaches no meaning to the values, so
+/// the semantics of `scheme`, `role`, `target` and `evidence` (and
+/// whether any of them must be present) belong to the twin-aware
+/// consumer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TwinSection {
+    /// The twin / production-line scheme this declaration follows
+    /// (free kebab string). akivili attaches no meaning to it here — no
+    /// scheme vocabulary is enforced, and presence is not required.
+    #[serde(default)]
+    pub scheme: Option<String>,
+    /// The node kinds this twin mirrors, one entry per kind.
+    #[serde(default)]
+    pub kinds: Vec<TwinKindSpec>,
+    /// The formal-verification facility behind the twin (manifest
+    /// `[twin.formal]`), if the scheme ships one.
+    #[serde(default)]
+    pub formal: Option<FormalSection>,
+}
+
+/// One mirrored node kind under `[[twin.kinds]]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TwinKindSpec {
+    /// The node kind the twin mirrors (same id-shape semantics as
+    /// [`SceneKindSpec::kind`]; carried through uninterpreted).
+    pub kind: String,
+    /// The role this kind plays in the twin (free string, e.g. the
+    /// mirrored subsystem's name) — semantics belong to the consumer.
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+/// The `[twin.formal]` section: the formal-verification facility
+/// behind a twin — what is verified and where the evidence lives.
+///
+/// Both fields are free strings; akivili only passes them through and
+/// refuses unknown keys so a misspelled `evidence` cannot silently
+/// lose the pointer to the evidence channel.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FormalSection {
+    /// Identifier of the verified object / invariant (free string).
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Identifier of the evidence channel (e.g. the simulation run
+    /// whose convergence interval backs the invariant).
+    #[serde(default)]
+    pub evidence: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1687,6 +1820,8 @@ mod tests {
             installs: Vec::new(),
             mcp_servers: Vec::new(),
             permissions: Vec::new(),
+            scene: None,
+            twin: None,
         }
     }
 
@@ -1770,6 +1905,216 @@ mod tests {
             .map(|i| permission(&format!("plugin.acme.export_{i}")))
             .collect();
         assert!(m.validate().is_err());
+    }
+
+    // ── [[scene.kinds]] pass-through ──────────────────────────────────
+
+    #[test]
+    fn parses_scene_kinds_section() {
+        let raw = r#"
+id = "midori-physics"
+version = "0.1.0"
+provider = "midori"
+form = "scene.native"
+
+[[scene.kinds]]
+kind = "physics.body"
+summary = "A rigid body driven by the solver"
+space = "world"
+
+[[scene.kinds]]
+kind = "physics.joint"
+summary = "A constraint between two bodies"
+"#;
+        let manifest: PluginManifest = toml::from_str(raw).expect("manifest must parse");
+        let scene = manifest.scene.expect("scene section must parse to Some");
+        assert_eq!(scene.kinds.len(), 2);
+        assert_eq!(scene.kinds[0].kind, "physics.body");
+        assert_eq!(scene.kinds[0].summary, "A rigid body driven by the solver");
+        assert_eq!(scene.kinds[0].space.as_deref(), Some("world"));
+        assert_eq!(scene.kinds[1].kind, "physics.joint");
+        assert_eq!(scene.kinds[1].space, None);
+    }
+
+    #[test]
+    fn scene_section_is_absent_without_the_table() {
+        let raw = r#"
+id = "plain"
+version = "1.0.0"
+provider = "acme"
+form = "web.resource"
+"#;
+        let manifest: PluginManifest = toml::from_str(raw).expect("manifest must parse");
+        assert!(manifest.scene.is_none());
+    }
+
+    #[test]
+    fn scene_kinds_reject_unknown_keys() {
+        let raw = r#"
+id = "midori-physics"
+version = "0.1.0"
+provider = "midori"
+form = "scene.native"
+
+[[scene.kinds]]
+kind = "physics.body"
+summary = "A rigid body"
+typo = "oops"
+"#;
+        let result = toml::from_str::<PluginManifest>(raw);
+        assert!(
+            result.is_err(),
+            "unknown key in [[scene.kinds]] must be refused"
+        );
+    }
+
+    #[test]
+    fn scene_section_rejects_unknown_keys() {
+        // A typo'd key directly under `[scene]` — not inside a `[[scene.kinds]]`
+        // row — must be refused, not silently dropped. `SceneSection` carries
+        // `deny_unknown_fields` for exactly this reason: a silently-ignored
+        // key would make the declaration the author thought they wrote vanish
+        // without a trace.
+        let raw = r#"
+id = "midori-physics"
+version = "0.1.0"
+provider = "midori"
+form = "scene.native"
+
+[scene]
+node = 1
+"#;
+        let result = toml::from_str::<PluginManifest>(raw);
+        assert!(
+            result.is_err(),
+            "unknown key directly under [scene] must be refused"
+        );
+    }
+
+    #[test]
+    fn scene_section_passes_through_validate_without_a_non_empty_requirement() {
+        // akivili does not require kinds to be non-empty — an empty
+        // [[scene]] table is legal here (the scene-aware consumer's call).
+        let mut m = baseline();
+        m.form = Some(FormKind::SceneNative);
+        m.scene = Some(SceneSection { kinds: Vec::new() });
+        assert!(m.validate().is_ok());
+    }
+
+    // ── [twin] declaration ────────────────────────────────────────────
+
+    #[test]
+    fn parses_twin_section_with_formal() {
+        let raw = r#"
+id = "acme-line-twin"
+version = "0.1.0"
+provider = "acme"
+form = "web.resource"
+
+[twin]
+scheme = "line-alpha"
+
+[twin.formal]
+target = "line-alpha.invariants.throughput"
+evidence = "sim/run-42.convergence"
+
+[[twin.kinds]]
+kind = "conveyor.belt"
+role = "transport"
+"#;
+        let manifest: PluginManifest = toml::from_str(raw).expect("manifest must parse");
+        let twin = manifest.twin.expect("twin section must parse to Some");
+        assert_eq!(twin.scheme.as_deref(), Some("line-alpha"));
+        assert_eq!(twin.kinds.len(), 1);
+        assert_eq!(twin.kinds[0].kind, "conveyor.belt");
+        assert_eq!(twin.kinds[0].role.as_deref(), Some("transport"));
+        let formal = twin.formal.expect("formal section must parse to Some");
+        assert_eq!(
+            formal.target.as_deref(),
+            Some("line-alpha.invariants.throughput")
+        );
+        assert_eq!(formal.evidence.as_deref(), Some("sim/run-42.convergence"));
+    }
+
+    #[test]
+    fn twin_section_is_absent_without_the_table() {
+        let raw = r#"
+id = "plain"
+version = "1.0.0"
+provider = "acme"
+form = "web.resource"
+"#;
+        let manifest: PluginManifest = toml::from_str(raw).expect("manifest must parse");
+        assert!(manifest.twin.is_none());
+    }
+
+    #[test]
+    fn twin_formal_reject_unknown_keys() {
+        let raw = r#"
+id = "acme-line-twin"
+version = "0.1.0"
+provider = "acme"
+form = "web.resource"
+
+[twin]
+scheme = "line-alpha"
+
+[twin.formal]
+target = "line-alpha.invariants.throughput"
+evidnce = "sim/run-42.convergence"
+"#;
+        let result = toml::from_str::<PluginManifest>(raw);
+        assert!(
+            result.is_err(),
+            "unknown key in [twin.formal] must be refused"
+        );
+    }
+
+    #[test]
+    fn twin_section_rejects_unknown_keys() {
+        // A typo'd key directly under `[twin]` — not inside a `[[twin.kinds]]`
+        // row — must be refused, not silently dropped. `TwinSection` carries
+        // `deny_unknown_fields` for the same reason `SceneSection` does: a
+        // silently-ignored key makes the declaration the author thought they
+        // wrote vanish without a trace.
+        let raw = r#"
+id = "acme-line-twin"
+version = "0.1.0"
+provider = "acme"
+form = "web.resource"
+
+[twin]
+scheme = "line-alpha"
+shceme = "typo"
+"#;
+        let result = toml::from_str::<PluginManifest>(raw);
+        assert!(
+            result.is_err(),
+            "unknown key directly under [twin] must be refused"
+        );
+    }
+
+    #[test]
+    fn twin_kinds_reject_unknown_keys() {
+        let raw = r#"
+id = "acme-line-twin"
+version = "0.1.0"
+provider = "acme"
+form = "web.resource"
+
+[twin]
+scheme = "line-alpha"
+
+[[twin.kinds]]
+kind = "physics.body"
+role = "mirror"
+typo = "oops"
+"#;
+        let result = toml::from_str::<PluginManifest>(raw);
+        assert!(
+            result.is_err(),
+            "unknown key in [[twin.kinds]] must be refused"
+        );
     }
 
     #[test]
