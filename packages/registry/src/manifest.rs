@@ -1991,7 +1991,7 @@ node = 1
             "an empty-but-present section must stay visible on the wire: {toml_text}"
         );
 
-        // (3) populated — still legal
+        // (3) populated — still legal, and distinct from (2) on the wire
         m.scene = Some(SceneSection {
             kinds: vec![SceneKindSpec {
                 kind: "a.b".into(),
@@ -2000,6 +2000,11 @@ node = 1
             }],
         });
         assert!(m.validate().is_ok());
+        let populated = toml::to_string_pretty(&m).expect("serialize");
+        assert!(
+            populated.contains("a.b") && populated != toml_text,
+            "the populated form must differ from the empty-but-present one: {populated}"
+        );
     }
 
     #[test]

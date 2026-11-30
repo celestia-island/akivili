@@ -792,6 +792,11 @@ mod tests {
         .unwrap();
         symlink(&outside, tools.join("ghost.md")).unwrap();
 
+        // This first half pins the SKIP (a well-formed target produces no
+        // violation either way); the DISCRIMINATING half below re-points the
+        // link at a violating doc, which is what actually separates "skipped"
+        // from "followed". Do not read these two assertions as coverage of
+        // the latter on their own.
         let report = validate_agent_doc_dir(&agents, "kanban").unwrap();
         assert!(report.ok, "the symlinked doc must be skipped");
         assert!(
