@@ -113,8 +113,29 @@ impl<'de> serde::Deserialize<'de> for ConfigListSource {
         struct Raw {
             #[serde(default, rename = "plugin")]
             plugin: Vec<ConfigManifest>,
+            // The root must tolerate the host's own sections ([server],
+            // [topology], …), so no deny_unknown_fields here — but a
+            // MANIFEST section at the root is refused, not ignored: TOML
+            // scopes `[[scene.kinds]]` written after a `[[plugin]]` block
+            // to the ROOT, and silently dropping it would lose the payload
+            // while looking accepted. Refusing both channels keeps the
+            // rule symmetric (see `MANIFEST_ONLY_SECTIONS`).
+            #[serde(flatten)]
+            extra: std::collections::BTreeMap<String, toml::Value>,
         }
         let raw = Raw::deserialize(d)?;
+        let stray: Vec<&String> = raw
+            .extra
+            .keys()
+            .filter(|k| MANIFEST_ONLY_SECTIONS.contains(&k.as_str()))
+            .collect();
+        if !stray.is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "config root carries manifest section(s) {stray:?} — payload sections \
+                 belong in the plugin's own akivili.plugin.toml (the store scanner reads it); \
+                 inside this file a [[plugin]] entry carries only id/version/provider/form/capabilities"
+            )));
+        }
         Ok(Self {
             plugins: raw.plugin,
             validated: std::sync::OnceLock::new(),
@@ -122,8 +143,50 @@ impl<'de> serde::Deserialize<'de> for ConfigListSource {
     }
 }
 
-/// One `[[plugin]]` table — the config-side manifest shape (a strict
-/// subset of `akivili.plugin.toml` v2: no resources, no payloads).
+/// Manifest sections the config lane cannot represent, refused wherever
+/// they appear: inside a `[[plugin]]` entry by `deny_unknown_fields`, at
+/// the config root by the root check in [`ConfigListSource`]'s
+/// deserializer. Mirrors `PluginManifest`'s payload/structural fields;
+/// when the manifest grows a new section, decide this lane's behavior and
+/// give it a row in the table below (akivili issue #125).
+const MANIFEST_ONLY_SECTIONS: [&str; 14] = [
+    "scene",
+    "twin",
+    "agents",
+    "agent_tools",
+    "installs",
+    "mcp_servers",
+    "permissions",
+    "attachments",
+    "resources",
+    "dependencies",
+    "migrations",
+    "upgrade",
+    "trust",
+    "requires_contract",
+];
+
+/// One `[[plugin]]` table — the config-side **listing** view of
+/// `akivili.plugin.toml` v2. It carries identity and wiring, never payload:
+/// every payload section is REFUSED on both channels (inside the entry by
+/// `deny_unknown_fields`, at the config root by `MANIFEST_ONLY_SECTIONS`),
+/// because this lane constructs the manifest it loads — a payload it cannot
+/// represent would silently load as absent (a `scene.native` plugin owning
+/// zero node kinds). Payloads come from the plugin's own
+/// `akivili.plugin.toml`, which the store scanner reads in full.
+///
+/// The rule, per manifest section (the D-2 field manifest's first rows —
+/// akivili issue #125; a new manifest section must be given a row here):
+///
+/// | manifest section | inside `[[plugin]]` | at the config root |
+/// | --- | --- | --- |
+/// | `id` / `version` / `provider` | carried | — (per-entry) |
+/// | `form` | carried (5 spellings; `scene.native` refused, see below) | — |
+/// | `capabilities` | carried (closed vocabulary) | — |
+/// | `scene` / `twin` | refused | refused |
+/// | `agents` / `agent_tools` / `installs` / `mcp_servers` / `permissions` / `attachments` / `resources` / `dependencies` / `migrations` / `upgrade` / `trust` / `requires_contract` | refused | refused |
+/// | `description` / `class` / `platforms` / `venue` / `title_i18n` / `description_i18n` / `config` / `system` | refused | tolerated-but-ignored (a host's own namespace may collide; the lane never reads them) |
+/// | `schema` | forced to the host's `SCHEMA` on conversion | — |
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigManifest {
@@ -173,7 +236,15 @@ impl ConfigManifest {
             Some("script.ts") => akivili_registry::FormKind::ScriptTs,
             Some("web.vue-module") => akivili_registry::FormKind::WebVueModule,
             Some("web.resource") => akivili_registry::FormKind::WebResource,
-            Some("scene.native") => akivili_registry::FormKind::SceneNative,
+            Some("scene.native") => {
+                return Err(LoaderError::Source(format!(
+                    "config plugin '{}' declares form 'scene.native' — this lane cannot carry \
+                     the [[scene.kinds]] payload that gives a scene plugin its node kinds, so the \
+                     entry would load owning zero kinds; ship the plugin with its own \
+                     akivili.plugin.toml instead",
+                    self.id
+                )));
+            }
             Some(other) => {
                 return Err(LoaderError::Source(format!(
                     "config plugin '{}' has unknown form '{other}'",
@@ -1259,20 +1330,21 @@ provider = "official"
     }
 
     #[test]
-    fn the_six_plugin_list_forms_round_trip_through_the_config_lane() {
-        // The six forms a `[[plugin]]` entry may take. `system.host` is the
-        // seventh official `FormKind` but is deliberately not a config-lane
-        // form: it identifies the host binary itself (`validate` requires
-        // `class = "system"` alongside it, which the config lane does not
-        // carry) and is never a plugin-list entry — so this test does not
-        // claim it.
+    fn the_five_plugin_list_forms_round_trip_through_the_config_lane() {
+        // The five forms a `[[plugin]]` entry may take. Two official
+        // `FormKind`s are deliberately not config-lane forms: `system.host`
+        // identifies the host binary itself (`validate` requires
+        // `class = "system"` alongside it, which the lane does not carry),
+        // and `scene.native` is refused outright — the lane cannot carry
+        // the [[scene.kinds]] payload, so the entry would load owning zero
+        // node kinds (pinned by
+        // `scene_native_form_is_refused_in_the_lane`).
         for (spelling, expected) in [
             ("wasm.component", akivili_registry::FormKind::WasmComponent),
             ("process.rpc", akivili_registry::FormKind::ProcessRpc),
             ("script.ts", akivili_registry::FormKind::ScriptTs),
             ("web.vue-module", akivili_registry::FormKind::WebVueModule),
             ("web.resource", akivili_registry::FormKind::WebResource),
-            ("scene.native", akivili_registry::FormKind::SceneNative),
         ] {
             let text = format!(
                 "\n[[plugin]]\nid = \"form-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"{spelling}\"\n"
@@ -1285,6 +1357,83 @@ provider = "official"
                 "the config lane must accept the {spelling} spelling"
             );
         }
+    }
+
+    #[test]
+    fn scene_native_form_is_refused_in_the_lane() {
+        let text = "\n[[plugin]]\nid = \"scene-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"scene.native\"\n";
+        let err = ConfigListSource::from_toml(&text)
+            .ok()
+            .and_then(|s| s.into_manifests().err())
+            .expect("a scene.native entry must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("scene.native") && msg.contains("akivili.plugin.toml"),
+            "the refusal must name the form and point at the plugin's own manifest, got: {msg}"
+        );
+    }
+
+    fn root_manifest_section_is_refused_not_dropped(text: &str, section: &str) {
+        let err = match ConfigListSource::from_toml(text) {
+            Err(e) => e,
+            Ok(_) => panic!(
+                "a manifest section at the config root must be refused, not silently dropped"
+            ),
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains(section) && msg.contains("akivili.plugin.toml"),
+            "the refusal must name the section and point at the plugin's own manifest, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn root_scene_kinds_is_refused() {
+        // The exact trap from akivili #125: `[[scene.kinds]]` written after
+        // a `[[plugin]]` block scopes to the ROOT, where the lane used to
+        // drop it silently while the entry parsed clean.
+        root_manifest_section_is_refused_not_dropped(
+            "\n[[plugin]]\nid = \"board\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[[scene.kinds]]\nkind = \"board.cell\"\nsummary = \"a cell\"\n",
+            "scene",
+        );
+    }
+
+    #[test]
+    fn root_twin_section_is_refused() {
+        root_manifest_section_is_refused_not_dropped(
+            "\n[[plugin]]\nid = \"twin-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[twin]\nscheme = \"mirror\"\n",
+            "twin",
+        );
+    }
+
+    #[test]
+    fn root_agents_section_is_refused() {
+        root_manifest_section_is_refused_not_dropped(
+            "\n[[plugin]]\nid = \"agent-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[[agents]]\nfolder = \"acme\"\nname = \"Acme\"\n",
+            "agents",
+        );
+    }
+
+    #[test]
+    fn root_host_section_still_tolerated() {
+        // The config lane embeds in the host's own config file: unrelated
+        // sections coexist and must keep doing so.
+        let text = "\n[server]\nport = 8080\n\n[[plugin]]\nid = \"ok\"\nversion = \"1.0.0\"\nprovider = \"p\"\n";
+        let source =
+            ConfigListSource::from_toml(&text).expect("a host section must not be refused");
+        assert_eq!(source.into_manifests().expect("valid")[0].id, "ok");
+    }
+
+    #[test]
+    fn nested_scene_section_still_refused_by_deny_unknown_fields() {
+        // The other channel: `[scene]` INSIDE a `[[plugin]]` entry was always
+        // a hard refusal (deny_unknown_fields) — pinned here so the
+        // both-channels-symmetric claim in the table stays true.
+        let text = "\n[[plugin]]\nid = \"nested\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[plugin.scene]\n\n[[plugin.scene.kinds]]\nkind = \"a.b\"\n";
+        assert!(
+            ConfigListSource::from_toml(&text).is_err(),
+            "a nested [scene] table must stay refused"
+        );
     }
 
     #[test]
