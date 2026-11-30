@@ -119,7 +119,7 @@ impl<'de> serde::Deserialize<'de> for ConfigListSource {
             // scopes `[[scene.kinds]]` written after a `[[plugin]]` block
             // to the ROOT, and silently dropping it would lose the payload
             // while looking accepted. Refusing both channels keeps the
-            // rule symmetric (see `MANIFEST_ONLY_SECTIONS`).
+            // rule symmetric (see the section registry's `ManifestOnly` lane).
             #[serde(flatten)]
             extra: std::collections::BTreeMap<String, toml::Value>,
         }
@@ -127,7 +127,7 @@ impl<'de> serde::Deserialize<'de> for ConfigListSource {
         let stray: Vec<&String> = raw
             .extra
             .keys()
-            .filter(|k| MANIFEST_ONLY_SECTIONS.contains(&k.as_str()))
+            .filter(|k| manifest_only_sections().any(|s| s == k.as_str()))
             .collect();
         if !stray.is_empty() {
             return Err(serde::de::Error::custom(format!(
@@ -146,33 +146,19 @@ impl<'de> serde::Deserialize<'de> for ConfigListSource {
 /// Manifest sections the config lane cannot represent, refused wherever
 /// they appear: inside a `[[plugin]]` entry by `deny_unknown_fields`, at
 /// the config root by the root check in [`ConfigListSource`]'s
-/// deserializer. Mirrors `PluginManifest`'s payload/structural fields;
-/// when the manifest grows a new section, decide this lane's behavior and
-/// give it a row in the table below (akivili issue #125).
-const MANIFEST_ONLY_SECTIONS: [&str; 14] = [
-    "scene",
-    "twin",
-    "agents",
-    "agent_tools",
-    "installs",
-    "mcp_servers",
-    "permissions",
-    "attachments",
-    "resources",
-    "dependencies",
-    "migrations",
-    "upgrade",
-    "trust",
-    // `requires-contract` is the one PluginManifest field whose TOML key
-    // differs from its Rust name (a lone `#[serde(rename)]`), so the TOML
-    // spelling goes here even though the Rust field is `requires_contract`.
-    "requires-contract",
-];
+/// deserializer. The set is the section registry's `ManifestOnly` lane
+/// (`akivili_contract::registry`), not a hand-copied list: when the
+/// manifest grows a section, its registry row's lane decides this lane's
+/// behavior, and the loader's test pins the root-refusal set to the
+/// registry so the two cannot drift.
+fn manifest_only_sections() -> impl Iterator<Item = &'static str> {
+    akivili_contract::registry::manifest_only_sections()
+}
 
 /// One `[[plugin]]` table — the config-side **listing** view of
 /// `akivili.plugin.toml` v2. It carries identity and wiring, never payload:
 /// every payload section is REFUSED on both channels (inside the entry by
-/// `deny_unknown_fields`, at the config root by `MANIFEST_ONLY_SECTIONS`),
+/// `deny_unknown_fields`, at the config root by the registry's `ManifestOnly` lane),
 /// because this lane constructs the manifest it loads — a payload it cannot
 /// represent would silently load as absent (a `scene.native` plugin owning
 /// zero node kinds). Payloads come from the plugin's own
@@ -1388,6 +1374,65 @@ provider = "official"
             msg.contains(section) && msg.contains("akivili.plugin.toml"),
             "the refusal must name the section and point at the plugin's own manifest, got: {msg}"
         );
+    }
+
+    /// D-2: the root-refusal set IS the section registry's `ManifestOnly`
+    /// lane — no hand-copied list left to drift. Every key the registry
+    /// puts in that lane is refused by name at the config root; and a key
+    /// the registry does NOT put there is not caught by this check (the
+    /// old list had zero tests; this is the pin that replaces it).
+    /// MUT:lane-widened — moving a `ManifestOnly` row to `Both` in
+    /// `akivili_contract::registry` turns this red on that key.
+    #[test]
+    fn root_refusal_set_is_the_registry_manifest_only_lane() {
+        let named: Vec<&str> = manifest_only_sections().collect();
+        assert_eq!(named.len(), 14);
+        for key in &named {
+            let text = format!(
+                "\n[[plugin]]\nid = \"x\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[{key}]\n"
+            );
+            root_manifest_section_is_refused_not_dropped(&text, key);
+        }
+        // Every registry key that is NOT ManifestOnly stays out of the named
+        // refusal: the check reads the registry, nothing else.
+        for spec in akivili_contract::registry::SECTIONS {
+            if spec.lane != akivili_contract::Lane::ManifestOnly {
+                assert!(
+                    !named.contains(&spec.key),
+                    "{} must not be in the named set",
+                    spec.key
+                );
+            }
+        }
+    }
+
+    /// D-2: the `[[plugin]]` entry accepts exactly the registry's `Both`
+    /// lane and refuses every other registry key (by `deny_unknown_fields`).
+    #[test]
+    fn plugin_entry_accepts_exactly_the_registry_both_lane() {
+        let both: Vec<&str> = akivili_contract::registry::SECTIONS
+            .iter()
+            .filter(|s| s.lane == akivili_contract::Lane::Both)
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(both, ["id", "version", "provider", "form", "capabilities"]);
+        let ok = "\n[[plugin]]\nid = \"x\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\ncapabilities = []\n";
+        assert!(ConfigListSource::from_toml(ok).is_ok());
+        for spec in akivili_contract::registry::SECTIONS {
+            if spec.lane == akivili_contract::Lane::Both {
+                continue;
+            }
+            // Each non-Both key as a bare table on the entry must be refused.
+            let text = format!(
+                "\n[[plugin]]\nid = \"x\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[plugin.{}]\n",
+                spec.key
+            );
+            assert!(
+                ConfigListSource::from_toml(&text).is_err(),
+                "non-Both registry key '{}' must be refused inside [[plugin]]",
+                spec.key
+            );
+        }
     }
 
     #[test]

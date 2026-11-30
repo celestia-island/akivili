@@ -196,6 +196,9 @@ pub fn is_locale_tag(tag: &str) -> bool {
     })
 }
 
+pub mod registry;
+pub use registry::{ExtraKeyVerdict, Lane, SECTIONS, SectionSpec, judge_extra_key, section};
+
 #[cfg(test)]
 mod tests {
     use super::*;

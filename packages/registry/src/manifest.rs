@@ -763,6 +763,23 @@ impl PluginManifest {
     /// required `form`, and cross-field invariants (`class = "system"` ⇔
     /// `form = system.host`). File existence and digests are the store
     /// scanner's job (it knows the plugin directory).
+    /// Warnings for deprecated-but-present sections (D-2). A key that
+    /// landed in `extra` and is listed as deprecated in the section
+    /// registry is accepted by [`Self::validate`] and reported here, so a
+    /// host can surface it without refusing the manifest. Empty today.
+    pub fn deprecation_warnings(&self) -> Vec<String> {
+        self.extra
+            .keys()
+            .filter_map(|key| {
+                match akivili_contract::judge_extra_key(akivili_contract::section(key), key, SCHEMA)
+                {
+                    akivili_contract::ExtraKeyVerdict::Deprecated(text) => Some(text),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> RegistryResult<()> {
         // Schema generation FIRST: a manifest written for a newer schema must
         // report the schema number, not a section that schema happens to add —
@@ -780,10 +797,29 @@ impl PluginManifest {
         // a new section: add the field, decide older-host behavior, extend the
         // nested gates, add the loader-lane channel row (akivili #126), and
         // bump SCHEMA only when EXISTING manifests break.
-        if !self.extra.is_empty() {
-            let keys: Vec<&String> = self.extra.keys().collect();
+        // D-2 root gate, now judged against the section registry
+        // (`akivili_contract::registry`): a key that landed in `extra` is
+        // unknown — a typo, or newer than this host — unless the registry
+        // lists it as deprecated, in which case it is a WARNING while its
+        // removal schema is still ahead (`Self::deprecation_warnings`) and
+        // a refusal by name once that schema has arrived. Nothing is
+        // deprecated today; the machinery is `judge_extra_key`, unit-tested
+        // with synthetic rows.
+        let mut unknown: Vec<&String> = Vec::new();
+        for key in self.extra.keys() {
+            match akivili_contract::judge_extra_key(akivili_contract::section(key), key, SCHEMA) {
+                akivili_contract::ExtraKeyVerdict::Unknown => unknown.push(key),
+                akivili_contract::ExtraKeyVerdict::Deprecated(_) => {}
+                akivili_contract::ExtraKeyVerdict::Removed { remove_in } => {
+                    return Err(RegistryError::InvalidManifest(format!(
+                        "manifest carries section '{key}' that was removed in schema {remove_in}"
+                    )));
+                }
+            }
+        }
+        if !unknown.is_empty() {
             return Err(RegistryError::InvalidManifest(format!(
-                "manifest carries unknown top-level section(s) {keys:?} — \
+                "manifest carries unknown top-level section(s) {unknown:?} — \
                  schema {SCHEMA} does not define them; fix a typo, or the \
                  manifest was written for a newer revision that added them \
                  (additive sections do not bump the schema)"
@@ -2446,6 +2482,162 @@ requires-contract = ["celestia:panel/host@0.1", "celestia:kv/host@0.2"]
 
         manifest.id = "Upper".into();
         assert!(manifest.validate().is_err(), "uppercase stays rejected");
+    }
+
+    /// A manifest that writes EVERY top-level key schema 1 defines — the
+    /// registry's coverage fixture, and the D-2 bijection's oracle.
+    fn every_section_manifest_toml() -> &'static str {
+        r#"
+schema = 1
+id = "acme"
+version = "1.0.0"
+provider = "acme"
+description = "Coverage"
+title_i18n = { en = "Acme" }
+description_i18n = { en = "Coverage" }
+form = "web.resource"
+class = "plugin"
+platforms = ["web"]
+# Not the axis default ("both"): default-valued fields are skipped by serde
+# on serialization, and the bijection below needs every key to serialize.
+venue = "cloud"
+capabilities = ["kv.read"]
+requires-contract = ["celestia:panel/host@0.1"]
+
+[trust]
+signature = "agent.sig"
+min-trust = "verified-publisher"
+
+[upgrade]
+mode = "hot"
+strategy = "in-app-updater"
+
+[[migrations]]
+id = "0001-init"
+engine = "sql"
+up = "migrations/0001.sql"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[config]
+file = "plugin.toml"
+format-version = "0.2"
+
+[system]
+bootstrap = ["db-migrate"]
+supervisor = "systemd"
+
+[[resources]]
+kind = "webui.style"
+
+[resources.payload.Inline]
+css = "x"
+
+[[attachments]]
+surface = "engine"
+form = "process.rpc"
+kind = "engine.agent"
+
+[[agents]]
+folder = "office"
+name = "Office"
+
+[[agent_tools]]
+agent = "office"
+name = "deck_build"
+description = "Compose a deck"
+origin = "js"
+
+[[installs]]
+id = "default"
+script = "install/default.ts"
+tools = ["*"]
+
+[[mcp_servers]]
+id = "office-engine"
+transport = "stdio"
+agent = "office"
+command = "office-mcp"
+
+[[dependencies]]
+id = "base"
+version = "^1.0"
+
+[[permissions]]
+path = "kv.read"
+description = "KV read"
+
+[scene]
+
+[[scene.kinds]]
+kind = "a.b"
+summary = "s"
+
+[twin]
+scheme = "mirror"
+"#
+    }
+
+    /// D-2 bijection, both directions, on one fixture that writes every
+    /// section the registry lists. Direction 1 — each registry row is a
+    /// real struct field: the manifest parses with `extra` empty (a row
+    /// for a key the struct lacks would land there and be refused).
+    /// MUT:registry-row-invented — adding a fake key to `SECTIONS` and
+    /// writing it here turns the `extra` assertion red.
+    #[test]
+    fn every_registry_section_is_a_struct_field() {
+        let manifest: PluginManifest =
+            toml::from_str(every_section_manifest_toml()).expect("the coverage manifest parses");
+        assert!(
+            manifest.extra.is_empty(),
+            "registry keys in extra: {:?}",
+            manifest.extra.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Direction 2 — every struct field is in the registry: the fully
+    /// populated manifest serializes to exactly the registry's key set.
+    /// MUT:registry-row-deleted — dropping a live row turns the sorted-set
+    /// comparison red by the missing name.
+    #[test]
+    fn every_struct_field_is_in_the_registry() {
+        let manifest: PluginManifest =
+            toml::from_str(every_section_manifest_toml()).expect("the coverage manifest parses");
+        let value = toml::Value::try_from(&manifest).expect("serializes");
+        let table = value.as_table().expect("top level is a table");
+        let mut serialized: Vec<&str> = table.keys().map(String::as_str).collect();
+        serialized.sort_unstable();
+        let mut registered: Vec<&str> = akivili_contract::registry::SECTIONS
+            .iter()
+            .map(|s| s.key)
+            .collect();
+        registered.sort_unstable();
+        assert_eq!(
+            serialized, registered,
+            "struct fields and registry rows must be the same set"
+        );
+        assert_eq!(registered.len(), 28);
+    }
+
+    #[test]
+    fn deprecation_warnings_are_empty_for_live_manifests() {
+        let manifest: PluginManifest = toml::from_str(every_section_manifest_toml()).unwrap();
+        assert!(manifest.deprecation_warnings().is_empty());
+        // And the gate still refuses an unknown key by name, with the
+        // registry in the loop rather than a bare "extra is non-empty".
+        // Inserted at the TOP: appended at the end it would land inside the
+        // fixture's last table (`[twin]`) and be refused by that table's own
+        // `deny_unknown_fields` instead of the root gate.
+        let raw = every_section_manifest_toml().replacen(
+            "schema = 1\n",
+            "schema = 1\nnot-a-section = 1\n",
+            1,
+        );
+        let manifest: PluginManifest = toml::from_str(&raw).unwrap();
+        let err = manifest
+            .validate()
+            .expect_err("unknown key must be refused")
+            .to_string();
+        assert!(err.contains("not-a-section"), "{err}");
     }
 
     #[test]
