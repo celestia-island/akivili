@@ -31,7 +31,7 @@
 //! - **Additive only within a schema.** A key that is in
 //!   [`FROZEN_AT_SCHEMA_1`] must stay in [`SECTIONS`] for as long as
 //!   `SCHEMA == 1`; removing one is an interpretation break and bumps the
-//!   schema. [`tests::frozen_sections_never_disappear`] pins it.
+//!   schema. the `frozen_sections_never_disappear` test (under `cfg(test)`) pins it.
 //! - **Deprecation is a warning period, then a refusal.** A row may carry
 //!   a [`Deprecation`]: the key stays known (so a manifest that still
 //!   writes it parses), the validator reports it as a warning while
