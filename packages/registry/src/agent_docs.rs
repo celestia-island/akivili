@@ -792,6 +792,11 @@ mod tests {
         .unwrap();
         symlink(&outside, tools.join("ghost.md")).unwrap();
 
+        // This first half pins the SKIP (a well-formed target produces no
+        // violation either way); the DISCRIMINATING half below re-points the
+        // link at a violating doc, which is what actually separates "skipped"
+        // from "followed". Do not read these two assertions as coverage of
+        // the latter on their own.
         let report = validate_agent_doc_dir(&agents, "kanban").unwrap();
         assert!(report.ok, "the symlinked doc must be skipped");
         assert!(
@@ -800,6 +805,29 @@ mod tests {
                 .iter()
                 .any(|m| m.doc.path.contains("ghost")),
             "nothing from the symlink target should reach the report"
+        );
+
+        // The other half (post-merge review of akivili #121): the target above
+        // is WELL-FORMED, so a scanner that followed the link would produce the
+        // SAME observable result (ok=true) — that assertion could not tell
+        // "skipped" from "followed and passed". Retarget the link at a
+        // violation-bearing doc: if the walk ever follows it, the violation
+        // shows up here by name.
+        let broken = dir.path().join("outside_broken.md");
+        fs::write(&broken, "# no front matter at all\n").unwrap();
+        fs::remove_file(tools.join("ghost.md")).unwrap();
+        symlink(&broken, tools.join("ghost.md")).unwrap();
+        let report = validate_agent_doc_dir(&agents, "kanban").unwrap();
+        assert!(
+            report.ok,
+            "a symlink to a VIOLATING doc must still be skipped, not reported: {report:?}"
+        );
+        assert!(
+            !report
+                .missing_front_matter
+                .iter()
+                .any(|m| m.path.contains("ghost")),
+            "the broken target's violation must not surface through the link"
         );
     }
 
