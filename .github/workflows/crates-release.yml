@@ -64,20 +64,35 @@ jobs:
           fi
           echo "Publishing version $HAVE for: $CRATES"
 
-  # ── Package check: what exactly will be uploaded ────────────────────────-
+  # ── Package inventory: what exactly will be uploaded ────────────────────────
   package-check:
-    name: Package check
+    name: Package inventory
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: verify-version
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: List and package every crate without verification
+      # Inventory only (`--list` reads the manifest, it does not resolve
+      # dependencies). Packaging here would be checked against crates.io as
+      # it is BEFORE this run: a crate that takes a path+version edge on a
+      # workspace sibling released in the same run (`akivili-registry` →
+      # `akivili-contract`, 0.6.0) fails with
+      # "no matching package named `akivili-contract` found" — the v0.6.0 tag
+      # run (46415397560) died exactly there. The real dry-run lives in the
+      # publish loop, per crate, in dependency order, after its siblings
+      # are on the index.
+      - name: Resolve the workspace and list every crate's package contents
         run: |
+          # Workspace resolution without the registry: `--list` reads each
+          # manifest but does not resolve the dependency graph (Cargo.lock is
+          # not tracked here), so a `foo.workspace = true` with no
+          # `[workspace.dependencies].foo`, a dropped member or a sync error
+          # would otherwise surface only inside the token-bearing publish
+          # loop. `cargo metadata --no-deps` catches those before the token.
+          cargo metadata --no-deps --format-version 1 >/dev/null
           for crate in $CRATES; do
             cargo package -p "$crate" --list
-            cargo package -p "$crate" --no-verify
           done
 
   # ── Real publish, gated on the `release` environment token ──────────────-
@@ -124,5 +139,10 @@ jobs:
               echo "::notice::${crate}@${CRATE_VERSION} is already on crates.io — skipping"
               continue
             fi
+            # The dry-run IS the package check: it packages the crate and
+            # resolves every path+version edge against crates.io as it is
+            # NOW — the siblings earlier in $CRATES are already published,
+            # the later ones are not needed yet.
+            cargo publish -p "$crate" --dry-run
             cargo publish -p "$crate"
           done
