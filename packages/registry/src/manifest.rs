@@ -204,6 +204,11 @@ pub struct PluginManifest {
     /// that both the loader lane (akivili #126) and this field close.
     /// Always empty for a schema-1 manifest; non-empty turns `validate` red
     /// with the offending keys spelled out.
+    ///
+    /// Serialization is unaffected: `skip_serializing_if` drops the empty map,
+    /// so a valid manifest round-trips VALUE-identically (the round-trip tests
+    /// assert value equality, not bytes). The capture is serde-level, so it
+    /// gates flat JSON input too, not just TOML.
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, toml::Value>,
 }
@@ -2379,6 +2384,25 @@ requires-contract = ["celestia:panel/host@0.1", "celestia:kv/host@0.2"]
             msg.contains("[\"scen\"]") && msg.contains("unknown top-level section"),
             "the refusal must name the typo'd key and the gate, got: {msg}"
         );
+    }
+
+    #[test]
+    fn the_root_gate_reaches_the_json_lane_too() {
+        // The capture is serde-level, so it is NOT TOML-only: a flat JSON
+        // object with a stray key lands in `extra` and is refused the same
+        // way. Pinned because no production path serializes a manifest to
+        // JSON today (the store persists a state map), so the behaviour is
+        // real but otherwise unobserved.
+        let manifest: PluginManifest = serde_json::from_str(
+            "{\"schema\":1,\"id\":\"acme\",\"version\":\"1.0.0\",\"provider\":\"p\",\"form\":\"web.resource\",\"bogus_root\":123}",
+        )
+        .expect("a stray JSON key parses into extra");
+        assert_eq!(
+            manifest.extra.keys().collect::<Vec<_>>(),
+            vec!["bogus_root"]
+        );
+        let err = manifest.validate().expect_err("the JSON lane is gated too");
+        assert!(err.to_string().contains("bogus_root"), "got: {err}");
     }
 
     #[test]
