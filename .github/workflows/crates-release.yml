@@ -73,11 +73,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: List and package every crate without verification
+      # Inventory only (`--list` reads the manifest, it does not resolve
+      # dependencies). Packaging here would be checked against crates.io as
+      # it is BEFORE this run: a crate that takes a path+version edge on a
+      # workspace sibling released in the same run (`akivili-registry` →
+      # `akivili-contract`, 0.6.0) fails with "no matching package named
+      # … found, location searched: crates.io index" — the v0.6.0 tag run
+      # (46415397560) died exactly there. The real dry-run lives in the
+      # publish loop, per crate, in dependency order, after its siblings
+      # are on the index.
+      - name: List every crate's package contents
         run: |
           for crate in $CRATES; do
             cargo package -p "$crate" --list
-            cargo package -p "$crate" --no-verify
           done
 
   # ── Real publish, gated on the `release` environment token ──────────────-
@@ -124,5 +132,10 @@ jobs:
               echo "::notice::${crate}@${CRATE_VERSION} is already on crates.io — skipping"
               continue
             fi
+            # The dry-run IS the package check: it packages the crate and
+            # resolves every path+version edge against crates.io as it is
+            # NOW — the siblings earlier in $CRATES are already published,
+            # the later ones are not needed yet.
+            cargo publish -p "$crate" --dry-run
             cargo publish -p "$crate"
           done
