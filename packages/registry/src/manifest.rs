@@ -37,6 +37,23 @@ fn default_schema() -> u32 {
 /// versions are SemVer, `form` is required, and the plugin-fabric
 /// sections (`[upgrade]`, `[[migrations]]`, `[config]`, `[system]`,
 /// `[title_i18n]`/`[description_i18n]`) are optional.
+/// # Schema-1 field manifest (D-2)
+///
+/// Every TOML key schema 1 defines is a field of this struct — the struct
+/// IS the field manifest, and the field doc comments are its per-field
+/// contract. An unknown root key is captured in `extra` and refused by
+/// [`PluginManifest::validate`] with the key spelled out; nothing at the
+/// root is ever silently dropped.
+///
+/// Registration flow for a NEW section: (1) add the field with its serde
+/// contract and doc comment; (2) decide whether older hosts must refuse the
+/// whole manifest (they will — that is this gate) or tolerate it upstream
+/// first (land the consumer before the producer); (3) extend the
+/// `deny_unknown_fields` sub-struct gates if the section carries nested
+/// tables; (4) extend the loader lane's channel table (akivili #126) so the
+/// config side gets a row too; (5) only bump `SCHEMA` when the change
+/// breaks interpretation of EXISTING manifests — additive optional fields
+/// (the `scene`/`twin`/`extra` pattern) do not bump it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
     /// Manifest schema generation. Must be `1`; any other value is
@@ -180,6 +197,20 @@ pub struct PluginManifest {
     /// `[twin]` = `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twin: Option<TwinSection>,
+    /// Any TOML key at the manifest root that schema 1 does not define.
+    /// Captured here so [`PluginManifest::validate`] can refuse it **by
+    /// name**: before this field existed a stray root section vanished at
+    /// parse time while the manifest read as clean — the silent-drop class
+    /// that both the loader lane (akivili #126) and this field close.
+    /// Always empty for a schema-1 manifest; non-empty turns `validate` red
+    /// with the offending keys spelled out.
+    ///
+    /// Serialization is unaffected: `skip_serializing_if` drops the empty map,
+    /// so a valid manifest round-trips VALUE-identically (the round-trip tests
+    /// assert value equality, not bytes). The capture is serde-level, so it
+    /// gates flat JSON input too, not just TOML.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, toml::Value>,
 }
 
 /// Cap on one agent's declared `tools`/`skills` stems — mirrors the
@@ -712,6 +743,7 @@ impl Default for PluginManifest {
             permissions: Vec::new(),
             scene: None,
             twin: None,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -727,10 +759,29 @@ impl PluginManifest {
     /// `form = system.host`). File existence and digests are the store
     /// scanner's job (it knows the plugin directory).
     pub fn validate(&self) -> RegistryResult<()> {
+        // Schema generation FIRST: a manifest written for a newer schema must
+        // report the schema number, not a section that schema happens to add —
+        // the version is the diagnosis the author can act on.
         if self.schema != SCHEMA {
             return Err(RegistryError::InvalidManifest(format!(
                 "unsupported schema version {} (this host speaks schema {SCHEMA})",
                 self.schema
+            )));
+        }
+        // D-2 root gate (akivili #125/#126 family): schema 1 defines exactly
+        // the fields of this struct. A key that landed in `extra` is a typo
+        // (the schema is known to MATCH at this point) — refusing by name
+        // replaces the old silent drop with the defined behavior. Registering
+        // a new section: add the field, decide older-host behavior, extend the
+        // nested gates, add the loader-lane channel row (akivili #126), and
+        // bump SCHEMA only when EXISTING manifests break.
+        if !self.extra.is_empty() {
+            let keys: Vec<&String> = self.extra.keys().collect();
+            return Err(RegistryError::InvalidManifest(format!(
+                "manifest carries unknown top-level section(s) {keys:?} — \
+                 schema {SCHEMA} does not define them; fix a typo, or the \
+                 manifest was written for a newer revision that added them \
+                 (additive sections do not bump the schema)"
             )));
         }
         if !akivili_contract::is_plugin_id(&self.id) {
@@ -1793,6 +1844,7 @@ mod tests {
             permissions: Vec::new(),
             scene: None,
             twin: None,
+            extra: BTreeMap::new(),
         }
     }
 
@@ -2343,6 +2395,105 @@ requires-contract = ["celestia:panel/host@0.1", "celestia:kv/host@0.2"]
 
         manifest.id = "Upper".into();
         assert!(manifest.validate().is_err(), "uppercase stays rejected");
+    }
+
+    #[test]
+    fn unknown_root_sections_are_refused_by_name() {
+        // D-2 root gate: before the `extra` field existed this key vanished at
+        // parse time and the manifest read as clean — the silent-drop class
+        // #125/#126 closed on the loader side, closed here at the root.
+        let raw = "\nschema = 1\nid = \"acme\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\n\n[bogus_section]\nfield = 1\n";
+        let manifest: PluginManifest = toml::from_str(raw).expect("unknown keys parse into extra");
+        assert_eq!(
+            manifest.extra.keys().collect::<Vec<_>>(),
+            vec!["bogus_section"]
+        );
+        let err = manifest
+            .validate()
+            .expect_err("an unknown root section must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("bogus_section") && msg.contains("unknown top-level section"),
+            "the refusal must name the key, got: {msg}"
+        );
+
+        // A typo'd KNOWN section is the same class and the same answer.
+        let raw = "\nschema = 1\nid = \"acme\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\n\n[scen]\nkinds = []\n";
+        let manifest: PluginManifest = toml::from_str(raw).expect("parse");
+        let err = manifest
+            .validate()
+            .expect_err("a typo'd section must be refused");
+        let msg = err.to_string();
+        // Two independent facts, same shape as the assertion above: the key in
+        // its bracket form AND the gate's own vocabulary — a bare
+        // `contains("scen")` would also pass on the word "scene".
+        assert!(
+            msg.contains("[\"scen\"]") && msg.contains("unknown top-level section"),
+            "the refusal must name the typo'd key and the gate, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn the_root_gate_reaches_the_json_lane_too() {
+        // The capture is serde-level, so it is NOT TOML-only: a flat JSON
+        // object with a stray key lands in `extra` and is refused the same
+        // way. Pinned because no production path serializes a manifest to
+        // JSON today (the store persists a state map), so the behaviour is
+        // real but otherwise unobserved.
+        let manifest: PluginManifest = serde_json::from_str(
+            "{\"schema\":1,\"id\":\"acme\",\"version\":\"1.0.0\",\"provider\":\"p\",\"form\":\"web.resource\",\"bogus_root\":123}",
+        )
+        .expect("a stray JSON key parses into extra");
+        assert_eq!(
+            manifest.extra.keys().collect::<Vec<_>>(),
+            vec!["bogus_root"]
+        );
+        let err = manifest.validate().expect_err("the JSON lane is gated too");
+        assert!(err.to_string().contains("bogus_root"), "got: {err}");
+    }
+
+    #[test]
+    fn a_newer_schema_reports_the_version_not_the_section() {
+        // Precedence pin (R2 finding): with BOTH a newer schema and an unknown
+        // section, the message must lead with the schema number — that is the
+        // diagnosis the author can act on, while the section name is only a
+        // symptom of the newer schema.
+        let raw = "\nschema = 2\nid = \"acme\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\n\n[new_section]\nx = 1\n";
+        let manifest: PluginManifest = toml::from_str(raw).expect("parse");
+        let err = manifest
+            .validate()
+            .expect_err("a newer schema must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("unsupported schema version 2"),
+            "the schema number must win the message, got: {msg}"
+        );
+        assert!(
+            !msg.contains("unknown top-level section"),
+            "the section refusal must not mask the schema tripwire, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn every_schema_one_section_still_parses_and_validates() {
+        // The gate must not refuse a section schema 1 defines. This fixture
+        // carries the shapes most likely to collide with the capture --
+        // attributes (`venue`, `class`), a map table (`title_i18n`) and the two
+        // newest optional tables (`[[scene.kinds]]`, `[twin]`) -- and asserts
+        // `extra` stays EMPTY (every key matched a declared field). The
+        // remaining root keys are covered by the factory-built tests and by the
+        // 25-manifest corpus scan through the real CLI.
+        let raw = "\nschema = 1\nid = \"acme\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\nvenue = \"both\"\nclass = \"plugin\"\n\n[title_i18n]\nen = \"A\"\n\n[[scene.kinds]]\nkind = \"a.b\"\nsummary = \"s\"\n\n[twin]\nscheme = \"mirror\"\n";
+        let manifest: PluginManifest = toml::from_str(raw).expect("a schema-1 manifest must parse");
+        assert!(
+            manifest.extra.is_empty(),
+            "no schema-1 key may land in extra, got {:?}",
+            manifest.extra.keys().collect::<Vec<_>>()
+        );
+        assert!(manifest.scene.is_some() && manifest.twin.is_some());
+        manifest
+            .validate()
+            .expect("a schema-1 manifest must validate");
     }
 
     #[test]
