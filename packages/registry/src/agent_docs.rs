@@ -21,9 +21,11 @@
 //!   value whose runtime meaning differs from what the author wrote is caught
 //!   in review.
 //! - **The registry never reads these files today** — `PluginManifest::validate`
-//!   only checks that the manifest's `stems` arrays name files that exist; it
-//!   is disk-agnostic and knows nothing about the markdown. This module is a
-//!   *new*, filesystem-aware checker, deliberately kept out of
+//!   only shape-gates the manifest's `stems` arrays (character class, length,
+//!   per-agent cap, uniqueness); it is disk-agnostic and never opens the
+//!   markdown, so it can say neither whether a stem names a doc that exists
+//!   nor what that doc declares. This module is a *new*, filesystem-aware
+//!   checker, deliberately kept out of
 //!   [`crate::manifest::PluginManifest::validate`].
 //!
 //! The checker is a pure function library plus a directory walker. It reports
@@ -182,7 +184,12 @@ pub struct AgentDoc {
     pub agent: String,
     /// The English description line, when present.
     pub description_en: Option<String>,
-    /// The validated `execution_mode`, present only for skills.
+    /// The validated `execution_mode`, present only for skills: a skill's
+    /// declared value is carried here (and its *presence* is checked by the
+    /// report builder), while a tool's declaration — a field outside the tool
+    /// contract — is discarded here after the closed-vocabulary check has
+    /// already rejected any off-vocabulary spelling, so this is always `None`
+    /// for [`DocKind::Tool`].
     pub execution_mode: Option<String>,
 }
 
@@ -222,12 +229,21 @@ pub fn parse_agent_doc(text: &str, kind: DocKind) -> Result<AgentDoc, AgentDocEr
         )));
     }
 
+    // `execution_mode` is a skill-only field (see the module header). The
+    // vocabulary check above has already refused any bad spelling regardless
+    // of kind; what remains is to keep the tool contract clean by not
+    // carrying a tool's stray declaration into the parsed doc.
+    let execution_mode = match kind {
+        DocKind::Skill => front.execution_mode,
+        DocKind::Tool => None,
+    };
+
     Ok(AgentDoc {
         kind,
         name: front.name.unwrap_or_default(),
         agent: front.agent.unwrap_or_default(),
         description_en: front.description.and_then(|d| d.en),
-        execution_mode: front.execution_mode,
+        execution_mode,
     })
 }
 
@@ -476,6 +492,52 @@ mod tests {
         let doc = parse_agent_doc(SKILL_READ, DocKind::Skill).expect("valid skill");
         assert_eq!(doc.name, "unclog_lane");
         assert_eq!(doc.execution_mode.as_deref(), Some("read"));
+    }
+
+    #[test]
+    fn tool_execution_mode_declaration_is_not_carried() {
+        // `execution_mode` is a skill-only field. A tool doc that declares it
+        // anyway must not have that stray value carried into the parsed doc,
+        // even when the spelling is inside the closed vocabulary — the tool
+        // contract carries `name`/`agent`/`[description]` and nothing else.
+        let tool_with_mode = "+++\n\
+            name = \"cell_write\"\n\
+            agent = \"excel\"\n\
+            execution_mode = \"read\"\n\
+            \n\
+            [description]\n\
+            en = \"Write cells into a workbook copy\"\n\
+            +++\n";
+        let doc = parse_agent_doc(tool_with_mode, DocKind::Tool)
+            .expect("stray field is not a parse error");
+        assert_eq!(doc.kind, DocKind::Tool);
+        assert_eq!(doc.name, "cell_write");
+        assert_eq!(doc.agent, "excel");
+        assert_eq!(
+            doc.execution_mode, None,
+            "a tool's execution_mode declaration must be discarded, not carried"
+        );
+    }
+
+    #[test]
+    fn tool_off_vocabulary_execution_mode_is_still_rejected() {
+        // Dropping a tool's declaration must not open a hole: the closed-
+        // vocabulary check runs for every kind *before* the drop, so an alias
+        // on a tool doc is still refused at parse time.
+        let tool_with_alias = "+++\n\
+            name = \"cell_write\"\n\
+            agent = \"excel\"\n\
+            execution_mode = \"query\"\n\
+            \n\
+            [description]\n\
+            en = \"Write cells into a workbook copy\"\n\
+            +++\n";
+        let err = parse_agent_doc(tool_with_alias, DocKind::Tool)
+            .expect_err("an alias on a tool doc must still be rejected");
+        assert!(
+            matches!(err, AgentDocError::Toml(ref msg) if msg.contains("\"query\"")),
+            "expected the vocabulary refusal naming \"query\", got {err:?}"
+        );
     }
 
     #[test]
