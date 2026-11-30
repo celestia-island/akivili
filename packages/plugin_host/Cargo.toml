@@ -11,6 +11,7 @@ categories.workspace = true
 publish = true
 
 [dependencies]
+akivili-contract = { path = "../contract", version = "^0.5" }
 akivili-guard = { path = "../guard", version = "^0.5" }
 akivili-ptc = { path = "../ptc", version = "^0.5" }
 akivili-registry = { path = "../registry", version = "^0.5" }

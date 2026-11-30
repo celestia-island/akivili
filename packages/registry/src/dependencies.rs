@@ -309,16 +309,10 @@ fn caret_pre_ok(v: &Version, b: &Version) -> bool {
 /// Exposed for the manifest validator; enforcement is the installer's.
 pub fn validate_entry(entry: &DependencyEntry, self_id: &str) -> RegistryResult<()> {
     let id = &entry.id;
-    let shape_ok = !id.is_empty()
-        && id
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            .unwrap_or(false)
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !shape_ok {
+    // The one shared spelling of the plugin-id charset (`akivili-contract`),
+    // not a private copy: the manifest validator and the plugin host's data
+    // store check ids against the same function.
+    if !akivili_contract::is_plugin_id(id) {
         return Err(RegistryError::InvalidManifest(format!(
             "dependency id '{id}' must match ^[a-z0-9][a-z0-9-]*$ (same shape as a plugin id)"
         )));
