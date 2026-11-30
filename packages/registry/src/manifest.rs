@@ -292,6 +292,7 @@ impl std::fmt::Display for Venue {
 /// consumer, where it cost the agent its whole roster row instead of
 /// just the one stem (chest #1862 R2-P2-1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentEntry {
     /// Agent folder name, `^[a-z][a-z0-9_]*$` (matches plana
     /// `AgentKind::folder_name` vocabulary — devops / office / …).
@@ -451,8 +452,12 @@ pub struct McpServerEntry {
     pub platforms: Vec<String>,
 }
 
-/// One resource contributed by a plugin.
+/// One resource contributed by a plugin. Unknown keys are rejected
+/// (`deny_unknown_fields`), like every other entry table of the manifest: a
+/// typo in `[[resources]]` must name itself, never ride through as an
+/// ignored extra.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResourceEntry {
     /// What kind of resource this is (drives host acceptance filtering).
     pub kind: ResourceKind,
@@ -1989,6 +1994,52 @@ typo = "oops"
             result.is_err(),
             "unknown key in [[scene.kinds]] must be refused"
         );
+    }
+
+    #[test]
+    fn agents_entry_rejects_unknown_keys_by_name() {
+        let raw = r#"
+id = "office-suite"
+version = "0.1.0"
+provider = "celestia-island"
+form = "web.resource"
+
+[[agents]]
+folder = "office"
+name = "Office"
+description_i18n = { en = "Office suite" }
+tools = ["doc_read"]
+skills = ["weekly_report"]
+typo = "oops"
+"#;
+        // Stems use the capability vocabulary (`^[a-z0-9_]+$`), so the fixture
+        // is otherwise a VALID manifest: with the `typo` line removed it parses
+        // AND validates, which makes the unknown key the only reason it fails.
+        let err = toml::from_str::<PluginManifest>(raw)
+            .expect_err("unknown key in [[agents]] must be refused");
+        assert!(err.to_string().contains("typo"), "{err}");
+    }
+
+    #[test]
+    fn resources_entry_rejects_unknown_keys_by_name() {
+        let raw = r#"
+id = "theme-pack"
+version = "0.1.0"
+provider = "celestia-island"
+form = "web.resource"
+
+[[resources]]
+kind = "webui.theme"
+name = "dark"
+order = 10
+typo = "oops"
+
+[resources.payload.Inline]
+id = "dark"
+"#;
+        let err = toml::from_str::<PluginManifest>(raw)
+            .expect_err("unknown key in [[resources]] must be refused");
+        assert!(err.to_string().contains("typo"), "{err}");
     }
 
     #[test]
