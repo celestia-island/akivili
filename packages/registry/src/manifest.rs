@@ -37,7 +37,6 @@ fn default_schema() -> u32 {
 /// versions are SemVer, `form` is required, and the plugin-fabric
 /// sections (`[upgrade]`, `[[migrations]]`, `[config]`, `[system]`,
 /// `[title_i18n]`/`[description_i18n]`) are optional.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 /// # Schema-1 field manifest (D-2)
 ///
 /// Every TOML key schema 1 defines is a field of this struct — the struct
@@ -55,6 +54,7 @@ fn default_schema() -> u32 {
 /// config side gets a row too; (5) only bump `SCHEMA` when the change
 /// breaks interpretation of EXISTING manifests — additive optional fields
 /// (the `scene`/`twin`/`extra` pattern) do not bump it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
     /// Manifest schema generation. Must be `1`; any other value is
     /// rejected (the forward-compat tripwire).
@@ -779,7 +779,9 @@ impl PluginManifest {
             let keys: Vec<&String> = self.extra.keys().collect();
             return Err(RegistryError::InvalidManifest(format!(
                 "manifest carries unknown top-level section(s) {keys:?} — \
-                 schema {SCHEMA} does not define them (typo?)"
+                 schema {SCHEMA} does not define them; fix a typo, or the \
+                 manifest was written for a newer revision that added them \
+                 (additive sections do not bump the schema)"
             )));
         }
         if !akivili_contract::is_plugin_id(&self.id) {
