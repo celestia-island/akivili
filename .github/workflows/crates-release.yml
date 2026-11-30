@@ -30,7 +30,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CRATES: ${{ inputs.crates || 'akivili-guard akivili-ptc akivili-registry akivili akivili-wasm-host akivili-plugin-host akivili-loader' }}
+  # Dependency order: contract (no deps) → guard → ptc → registry → umbrella (`akivili`)
+  # → wasm-host → plugin-host → loader. `akivili-contract` MUST precede registry:
+  # it was never published before 0.6.0 (index.crates.io 404 at 0.5.0 time) and
+  # registry's publish rewrites its path dep to a registry dep.
+  CRATES: ${{ inputs.crates || 'akivili-contract akivili-guard akivili-ptc akivili-registry akivili akivili-wasm-host akivili-plugin-host akivili-loader' }}
 
 jobs:
   # ── Refuse to publish anything but the version the tag (or input) names ──
