@@ -1259,7 +1259,13 @@ provider = "official"
     }
 
     #[test]
-    fn every_official_form_round_trips_through_the_config_lane() {
+    fn the_six_plugin_list_forms_round_trip_through_the_config_lane() {
+        // The six forms a `[[plugin]]` entry may take. `system.host` is the
+        // seventh official `FormKind` but is deliberately not a config-lane
+        // form: it identifies the host binary itself (`validate` requires
+        // `class = "system"` alongside it, which the config lane does not
+        // carry) and is never a plugin-list entry — so this test does not
+        // claim it.
         for (spelling, expected) in [
             ("wasm.component", akivili_registry::FormKind::WasmComponent),
             ("process.rpc", akivili_registry::FormKind::ProcessRpc),
@@ -1276,7 +1282,7 @@ provider = "official"
             assert_eq!(
                 manifests[0].form,
                 Some(expected),
-                "the config lane must accept every official {spelling} spelling"
+                "the config lane must accept the {spelling} spelling"
             );
         }
     }

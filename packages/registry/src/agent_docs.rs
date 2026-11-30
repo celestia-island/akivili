@@ -123,9 +123,11 @@ pub struct UnknownKeyIssue {
 
 /// The aggregate result of validating a plugin's agent-doc tree.
 ///
-/// `ok` is `false` only when a *contract* violation is present — a missing
-/// front matter, a missing required field, a bad `execution_mode`, or an
-/// identity mismatch. Unknown keys are carried alongside but do not count.
+/// `ok` is `false` only when a *contract* violation is present — no readable
+/// front matter (absent block, unclosed block, invalid TOML, or a doc that
+/// could not be read at all), a missing required field, a bad
+/// `execution_mode`, or an identity mismatch. Unknown keys are carried
+/// alongside but do not count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDocReport {
     pub ok: bool,
@@ -331,7 +333,7 @@ pub fn validate_agent_doc_dir(dir: &Path, folder_name: &str) -> std::io::Result<
             .collect();
         paths.sort();
         for path in paths {
-            validate_one(&path, kind, dir, folder_name, &mut report)?;
+            validate_one(&path, kind, dir, folder_name, &mut report);
         }
     }
 
@@ -339,13 +341,17 @@ pub fn validate_agent_doc_dir(dir: &Path, folder_name: &str) -> std::io::Result<
 }
 
 /// Validate a single doc file, folding every violation into `report`.
+///
+/// Nothing here aborts the scan: a doc that cannot be read is one doc's
+/// violation, recorded like any other so the report still names every other
+/// doc's problems in the same pass.
 fn validate_one(
     path: &Path,
     kind: DocKind,
     dir: &Path,
     folder_name: &str,
     report: &mut AgentDocReport,
-) -> std::io::Result<()> {
+) {
     let rel = path
         .strip_prefix(dir)
         .unwrap_or(path)
@@ -357,7 +363,18 @@ fn validate_one(
         .unwrap_or_default();
     let reference = AgentDocRef { kind, path: rel };
 
-    let text = fs::read_to_string(path)?;
+    // An unreadable doc — permission denied, non-UTF-8 bytes, a file that
+    // vanished between `read_dir` and now — has no readable front matter. It
+    // belongs in the same bucket as a missing block, and the walk continues
+    // past it. (Only a failure to *enumerate* a subdirectory is still fatal;
+    // see `validate_agent_doc_dir`.)
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(_) => {
+            report.missing_front_matter.push(reference);
+            return;
+        }
+    };
 
     // Front matter: parse, or record and stop for this doc (its other fields
     // are meaningless without a block).
@@ -365,7 +382,7 @@ fn validate_one(
         Ok(front) => front,
         Err(AgentDocError::MissingFrontMatter | AgentDocError::UnclosedFrontMatter) => {
             report.missing_front_matter.push(reference);
-            return Ok(());
+            return;
         }
         // A doc whose front matter is not valid TOML has no usable block: its
         // other fields cannot be read, so record it and stop. (A bad
@@ -373,7 +390,7 @@ fn validate_one(
         // named by value in `bad_execution_mode` further down.)
         Err(AgentDocError::Toml(_)) => {
             report.missing_front_matter.push(reference);
-            return Ok(());
+            return;
         }
     };
 
@@ -447,8 +464,6 @@ fn validate_one(
             actual: name.clone(),
         });
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -858,6 +873,39 @@ mod tests {
         assert_eq!(report.bad_execution_mode.len(), 1);
         assert_eq!(report.bad_execution_mode[0].value, "Write");
         assert!(report.unknown_keys.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_doc_is_reported_and_the_scan_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join("studio");
+        let tools = agents.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+
+        // Sorts first, so the walk reaches it BEFORE the good doc: the scan
+        // must keep going past it. Bytes that are not valid UTF-8.
+        fs::write(tools.join("a_binary.md"), [0xFF, 0xFE, 0x00, 0x80, 0xC0]).unwrap();
+        // A well-formed doc that must still be reached and found clean.
+        fs::write(
+            tools.join("z_export.md"),
+            "+++\nname = \"z_export\"\nagent = \"studio\"\n\n[description]\n\
+             en = \"Export\"\n+++\n",
+        )
+        .unwrap();
+
+        let report = validate_agent_doc_dir(&agents, "studio")
+            .expect("one unreadable doc must not abort the whole-plugin scan");
+        assert!(!report.ok);
+        assert_eq!(
+            report.missing_front_matter.len(),
+            1,
+            "exactly the unreadable doc is named: {report:?}"
+        );
+        assert_eq!(report.missing_front_matter[0].path, "tools/a_binary.md");
+        // The good doc was still reached and found clean.
+        assert!(report.missing_fields.is_empty(), "{report:?}");
+        assert!(report.agent_mismatch.is_empty(), "{report:?}");
+        assert!(report.name_mismatch.is_empty(), "{report:?}");
     }
 
     #[test]
