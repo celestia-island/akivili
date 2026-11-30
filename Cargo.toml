@@ -8,6 +8,7 @@ default-members = [
 
 members = [
     "examples/hello-f1",
+    "packages/contract",
     "packages/guard",
     "packages/plugin_host",
     "packages/ptc",
