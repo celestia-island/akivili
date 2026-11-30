@@ -1365,7 +1365,7 @@ provider = "official"
     #[test]
     fn scene_native_form_is_refused_in_the_lane() {
         let text = "\n[[plugin]]\nid = \"scene-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"scene.native\"\n";
-        let err = ConfigListSource::from_toml(&text)
+        let err = ConfigListSource::from_toml(text)
             .ok()
             .and_then(|s| s.into_manifests().err())
             .expect("a scene.native entry must be refused");
@@ -1434,8 +1434,7 @@ provider = "official"
         // The config lane embeds in the host's own config file: unrelated
         // sections coexist and must keep doing so.
         let text = "\n[server]\nport = 8080\n\n[[plugin]]\nid = \"ok\"\nversion = \"1.0.0\"\nprovider = \"p\"\n";
-        let source =
-            ConfigListSource::from_toml(&text).expect("a host section must not be refused");
+        let source = ConfigListSource::from_toml(text).expect("a host section must not be refused");
         assert_eq!(source.into_manifests().expect("valid")[0].id, "ok");
     }
 
@@ -1446,7 +1445,7 @@ provider = "official"
         // both-channels-symmetric claim in the table stays true.
         let text = "\n[[plugin]]\nid = \"nested\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[plugin.scene]\n\n[[plugin.scene.kinds]]\nkind = \"a.b\"\n";
         assert!(
-            ConfigListSource::from_toml(&text).is_err(),
+            ConfigListSource::from_toml(text).is_err(),
             "a nested [scene] table must stay refused"
         );
     }
