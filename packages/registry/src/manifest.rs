@@ -763,6 +763,7 @@ impl PluginManifest {
     /// required `form`, and cross-field invariants (`class = "system"` ⇔
     /// `form = system.host`). File existence and digests are the store
     /// scanner's job (it knows the plugin directory).
+    ///
     /// Warnings for deprecated-but-present sections (D-2). A key that
     /// landed in `extra` and is listed as deprecated in the section
     /// registry is accepted by [`Self::validate`] and reported here, so a

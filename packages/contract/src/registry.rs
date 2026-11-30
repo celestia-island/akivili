@@ -49,8 +49,10 @@ pub enum Lane {
     Both,
     /// Manifest only; the config lane refuses it by name at its root.
     ManifestOnly,
-    /// Manifest only; the config lane's `[[plugin]]` entry refuses it as
-    /// an unknown field.
+    /// Manifest only. The config lane's `[[plugin]]` entry refuses it as
+    /// an unknown field; at the config ROOT it is tolerated and dropped
+    /// (not in the named refusal set — the lane's loader table records
+    /// both channels).
     Manifest,
 }
 
