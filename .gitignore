@@ -14,3 +14,5 @@ dist/
 /celestia-devtools.just
 .cargo/config.toml
 node_modules/
+# mimosa security-scan state
+.mimosa/
