@@ -15,7 +15,11 @@
 //!   a pinned `sha256` on every file payload that lacked one;
 //! - every file of the package directory, copied verbatim (walked in
 //!   sorted order; nothing is excluded except a stale file at the
-//!   signature path — the signature output itself);
+//!   signature path — the signature output itself — and Python
+//!   bytecode: `__pycache__` directories and `*.pyc` files. pytest run
+//!   inside a package directory produces gitignored bytecode; a clean
+//!   checkout never has any, but a pack from a developer machine would
+//!   otherwise sweep it into the sealed bundle as if it were payload);
 //! - the signature file: the raw 64-byte Ed25519 signature over
 //!   **C4 v2** — the sealed manifest bytes, then resource file payload
 //!   bytes in manifest order, then attachment file payload bytes in
@@ -42,6 +46,17 @@ use crate::store::{confined_payload_path, read_capped, sha256_hex};
 
 /// The environment variable the signing key (hex seed) is read from.
 pub const SIGNING_KEY_ENV: &str = "AKIVILI_SIGNING_KEY";
+
+/// The directory CPython writes bytecode caches into (`__pycache__`).
+/// Shared by the walk (skip) and the declared-payload refusal (reject),
+/// so the two cannot drift.
+const PYCACHE_DIR: &str = "__pycache__";
+
+/// True when a file name is CPython bytecode (`*.pyc`). Kept beside
+/// [`PYCACHE_DIR`] for the same reason.
+fn is_python_bytecode(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| n.ends_with(".pyc"))
+}
 
 /// One file of the packed bundle, as reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +259,13 @@ fn hex(bytes: &[u8]) -> String {
 /// payloads are confined to real files inside the plugin directory, and
 /// a symlink hop is exactly what the store's confinement check rejects
 /// — a bundle carrying one would install a plugin the scan refuses.
+///
+/// Python bytecode is skipped: `__pycache__` directories and `*.pyc`
+/// files never reach the copy list or the digest report. pytest run
+/// inside a package directory leaves gitignored bytecode behind — a
+/// clean checkout has none, so the published shape is unaffected, but
+/// a pack taken on a developer machine would otherwise seal the
+/// packer's own debris into the bundle as if it were payload.
 fn walk_files(dir: &Path) -> Result<Vec<PathBuf>, PackError> {
     fn visit(dir: &Path, prefix: &Path, out: &mut Vec<PathBuf>) -> Result<(), PackError> {
         let entries = fs::read_dir(dir)
@@ -258,12 +280,19 @@ fn walk_files(dir: &Path) -> Result<Vec<PathBuf>, PackError> {
                 PackError::Io(format!("cannot stat {}: {e}", entry.path().display()))
             })?;
             if file_type.is_dir() {
+                // A bytecode cache tree is skipped wholesale — its every
+                // entry is bytecode by construction.
+                if name.as_os_str() == std::ffi::OsStr::new(PYCACHE_DIR) {
+                    continue;
+                }
                 visit(&entry.path(), &rel, out)?;
             } else if file_type.is_symlink() {
                 return Err(PackError::Io(format!(
                     "symlink in package is not packable: {}",
                     entry.path().display()
                 )));
+            } else if is_python_bytecode(&name) {
+                continue;
             } else {
                 out.push(rel);
             }
@@ -274,6 +303,26 @@ fn walk_files(dir: &Path) -> Result<Vec<PathBuf>, PackError> {
     visit(dir, Path::new(""), &mut files)?;
     files.sort();
     Ok(files)
+}
+
+/// Refuses a declared payload that the walk excludes (bytecode paths).
+/// The sealed manifest pins every declared payload's digest, and the
+/// store scan reads those paths out of the installed bundle — a
+/// declared file the copy skipped would install a bundle the scan
+/// rejects. The packer never writes a bundle it could not fully seal,
+/// so this refuses before anything is written.
+fn reject_bytecode_payload(plugin_id: &str, label: &str, path: &Path) -> Result<(), PackError> {
+    let bytecode = path
+        .components()
+        .any(|c| c.as_os_str().to_str() == Some(PYCACHE_DIR))
+        || path.file_name().is_some_and(is_python_bytecode);
+    if bytecode {
+        return Err(PackError::InvalidManifest(format!(
+            "plugin '{plugin_id}' {label} '{}': bytecode paths ({PYCACHE_DIR}/, *.pyc) are never packed — move the payload out",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Reads one file payload the way the store scan does (confined, capped)
@@ -524,17 +573,38 @@ pub fn pack(package_dir: &Path, out_dir: &Path, key: &SigningKey) -> Result<Pack
     let mut declared_paths: Vec<&Path> = Vec::new();
     for resource in &manifest.resources {
         if let Payload::File { path, .. } = &resource.payload {
+            reject_bytecode_payload(
+                &manifest.id,
+                &format!("resource kind '{}'", resource.kind),
+                path,
+            )?;
             declared_paths.push(path);
         }
     }
     for attachment in &manifest.attachments {
         if let Some(Payload::File { path, .. }) = &attachment.payload {
+            let label = attachment
+                .kind
+                .as_ref()
+                .map(|kind| format!("attachment kind '{kind}'"))
+                .unwrap_or_else(|| format!("attachment surface '{}'", attachment.surface));
+            reject_bytecode_payload(&manifest.id, &label, path)?;
             declared_paths.push(path);
         }
     }
     for migration in &manifest.migrations {
+        reject_bytecode_payload(
+            &manifest.id,
+            &format!("migration '{}' up", migration.id),
+            &migration.up,
+        )?;
         declared_paths.push(&migration.up);
         if let Some(down) = &migration.down {
+            reject_bytecode_payload(
+                &manifest.id,
+                &format!("migration '{}' down", migration.id),
+                down,
+            )?;
             declared_paths.push(down);
         }
     }
@@ -1438,6 +1508,94 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             parsed.trust.expect("trust is present").min_trust,
             crate::manifest::MinTrust::VerifiedPublisher,
             "sealing must not downgrade verified-publisher"
+        );
+    }
+
+    /// The bytecode sweep: pytest run inside a package directory leaves
+    /// gitignored `__pycache__` trees (nested ones included) and the odd
+    /// stray `*.pyc` on a developer machine. The bundle is the package
+    /// as published — the pack's copy list and digest report must carry
+    /// no bytecode, and the sealed result must still verify in the
+    /// store.
+    #[test]
+    fn python_bytecode_never_rides_the_bundle() {
+        let root = tempfile::tempdir().unwrap();
+        let pkg = fixture_package(root.path(), "pkg");
+        fs::create_dir_all(pkg.join("__pycache__")).unwrap();
+        fs::write(
+            pkg.join("__pycache__/mod.cpython-312.pyc"),
+            b"BYTECODE-CACHE",
+        )
+        .unwrap();
+        fs::create_dir_all(pkg.join("res/__pycache__")).unwrap();
+        fs::write(
+            pkg.join("res/__pycache__/notes.cpython-312.pyc"),
+            b"BYTECODE-CACHE-2",
+        )
+        .unwrap();
+        fs::write(pkg.join("stray.pyc"), b"STRAY-BYTECODE").unwrap();
+
+        let key = SigningKey::generate(&mut OsRng);
+        let report = pack(&pkg, &root.path().join("store"), &key).expect("packs");
+
+        let bytecode = |path: &Path| {
+            path.components()
+                .any(|c| c.as_os_str().to_str() == Some("__pycache__"))
+                || path
+                    .file_name()
+                    .is_some_and(|n| n.to_str().is_some_and(|n| n.ends_with(".pyc")))
+        };
+        assert!(
+            report.files.iter().all(|f| !bytecode(&f.path)),
+            "the digest report must be bytecode-free: {:?}",
+            report.files
+        );
+        assert!(
+            !report.bundle_dir.join("__pycache__").exists(),
+            "the cache tree must not be copied into the bundle"
+        );
+        // The five fixture files ride; the three bytecode files do not.
+        assert_eq!(report.file_count, 5, "{:?}", report.files);
+
+        let registry = open_store(&root.path().join("store"), &key, &report.key_id);
+        assert!(
+            registry.rejections().is_empty(),
+            "the swept bundle still verifies: {:?}",
+            registry.rejections()
+        );
+        assert!(
+            registry
+                .plugins()
+                .iter()
+                .any(|r| r.manifest.id == "pack-fixture")
+        );
+    }
+
+    /// A payload DECLARED at a bytecode path would leave the sealed
+    /// manifest pinning a file the copy never wrote — an installed
+    /// bundle the store scan rejects. The packer refuses before writing
+    /// anything instead of sealing a bundle it cannot deliver.
+    #[test]
+    fn a_declared_payload_at_a_bytecode_path_refuses() {
+        let root = tempfile::tempdir().unwrap();
+        let pkg = fixture_package(root.path(), "pkg");
+        let manifest = fs::read_to_string(pkg.join(MANIFEST_FILE)).unwrap();
+        fs::write(
+            pkg.join(MANIFEST_FILE),
+            manifest.replace("path = \"style.css\"", "path = \"__pycache__/style.pyc\""),
+        )
+        .unwrap();
+        fs::create_dir_all(pkg.join("__pycache__")).unwrap();
+        fs::write(pkg.join("__pycache__/style.pyc"), b"RESOURCE-STYLE").unwrap();
+
+        let key = SigningKey::generate(&mut OsRng);
+        let err = pack(&pkg, &root.path().join("store"), &key)
+            .expect_err("a bytecode-pinned payload must refuse");
+        assert!(matches!(err, PackError::InvalidManifest(_)), "{err}");
+        assert!(err.to_string().contains("__pycache__"), "{err}");
+        assert!(
+            !root.path().join("store").exists(),
+            "nothing may be written on refusal"
         );
     }
 }
