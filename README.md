@@ -18,9 +18,6 @@
 
 <br />
 
-> Named after Akivili, the Trailblaze Aeon from *Honkai: Star Rail* — the spirit of
-> trailblazing third-party agent ecosystems.
-
 `akivili` is the standalone plugin SDK extracted from `entelecheia`: the agent plugin
 host, the TypeScript execution pipeline, and the plugin registry that powers
 Layer-3 community agents.
@@ -185,10 +182,6 @@ explicitly when operating a chest layout:
 akivili-plugin --store ./data/plugins --audit ./data/registry-audit.jsonl list
 ```
 
-## License
-
-SySL-1.0 — see [LICENSE](LICENSE).
-
 ## Repository layout
 
 ```
@@ -202,3 +195,10 @@ docs/                   architecture & contract documentation
 
 Development happens on feature branches off `master`; `master` holds reviewed,
 squashed merges.
+
+> Named after Akivili, the Trailblaze Aeon from *Honkai: Star Rail* — the spirit of
+> trailblazing third-party agent ecosystems.
+
+## License
+
+SySL-1.0 — see [LICENSE](LICENSE).
