@@ -122,6 +122,7 @@ pub const SECTIONS: &[SectionSpec] = &[
     live("permissions", Lane::ManifestOnly),
     live("scene", Lane::ManifestOnly),
     live("twin", Lane::ManifestOnly),
+    live("pipeline", Lane::ManifestOnly),
 ];
 
 /// The key set when the additive-only rule was adopted (2026-11-30, user
@@ -262,16 +263,17 @@ mod tests {
                 "permissions",
                 "scene",
                 "twin",
+                "pipeline",
             ]
         );
-        assert_eq!(named.len(), 14, "the loader's named root-refusal set");
+        assert_eq!(named.len(), 15, "the loader's named root-refusal set");
         // MUT:lane-widened — moving a ManifestOnly key to Both turns the
         // named list short and the loader's refusal set with it.
         assert_eq!(
             SECTIONS.iter().filter(|s| s.lane == Lane::Manifest).count(),
             9
         );
-        assert_eq!(SECTIONS.len(), 28);
+        assert_eq!(SECTIONS.len(), 29);
     }
 
     #[test]

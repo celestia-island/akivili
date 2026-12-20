@@ -172,7 +172,7 @@ fn manifest_only_sections() -> impl Iterator<Item = &'static str> {
 /// | `id` / `version` / `provider` | carried | — (per-entry) |
 /// | `form` | carried (5 spellings; `scene.native` refused, see below) | — |
 /// | `capabilities` | carried (closed vocabulary) | — |
-/// | `scene` / `twin` | refused | refused |
+/// | `scene` / `twin` / `pipeline` | refused | refused |
 /// | `agents` / `agent_tools` / `installs` / `mcp_servers` / `permissions` / `attachments` / `resources` / `dependencies` / `migrations` / `upgrade` / `trust` / `requires-contract` | refused | refused |
 /// | `description` / `class` / `platforms` / `venue` / `title_i18n` / `description_i18n` / `config` / `system` | refused | tolerated-but-ignored (a host's own namespace may collide; the lane never reads them) |
 /// | `schema` | forced to the host's `SCHEMA` on conversion | — |
@@ -1386,7 +1386,7 @@ provider = "official"
     #[test]
     fn root_refusal_set_is_the_registry_manifest_only_lane() {
         let named: Vec<&str> = manifest_only_sections().collect();
-        assert_eq!(named.len(), 14);
+        assert_eq!(named.len(), 15);
         for key in &named {
             let text = format!(
                 "\n[[plugin]]\nid = \"x\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[{key}]\n"
@@ -1451,6 +1451,17 @@ provider = "official"
         root_manifest_section_is_refused_not_dropped(
             "\n[[plugin]]\nid = \"twin-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[twin]\nscheme = \"mirror\"\n",
             "twin",
+        );
+    }
+
+    #[test]
+    fn root_pipeline_nodes_is_refused() {
+        // The media-pipeline node contract is a payload section like scene and
+        // twin: this lane constructs the manifest it loads, so a node table
+        // written here would silently load as a plugin owning zero nodes.
+        root_manifest_section_is_refused_not_dropped(
+            "\n[[plugin]]\nid = \"pipeline-check\"\nversion = \"1.0.0\"\nprovider = \"p\"\n\n[[pipeline.nodes]]\nkind = \"a_b\"\nsummary = \"s\"\nhandler = \"host\"\n",
+            "pipeline",
         );
     }
 

@@ -197,6 +197,17 @@ pub struct PluginManifest {
     /// `[twin]` = `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twin: Option<TwinSection>,
+    /// Pipeline node-kind declarations (manifest `[pipeline]` plus its
+    /// nested `[[pipeline.nodes]]`) — the contract a media-pipeline plugin
+    /// uses to state which node kinds it owns: each one's ports, parameters,
+    /// required capability and the handler that executes it. Like `[scene]`
+    /// it is one optional table, additive and uninterpreted by the loader;
+    /// unlike `[scene]` its shape IS interpreted here (closed port and
+    /// parameter vocabularies, bounded lists, handlers that resolve inside
+    /// this manifest), so the executing host never re-checks it. Absent
+    /// `[pipeline]` = `None` (fully backward compatible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<crate::pipeline::PipelineSection>,
     /// Any TOML key at the manifest root that schema 1 does not define.
     /// Captured here so [`PluginManifest::validate`] can refuse it **by
     /// name**: before this field existed a stray root section vanished at
@@ -748,6 +759,7 @@ impl Default for PluginManifest {
             permissions: Vec::new(),
             scene: None,
             twin: None,
+            pipeline: None,
             extra: BTreeMap::new(),
         }
     }
@@ -1423,6 +1435,17 @@ impl PluginManifest {
             }
         }
 
+        // [pipeline] — the media-pipeline node contract. Handlers name
+        // declared servers and agents, so the section is checked against the
+        // same two id sets the [[agent_tools]] origins resolve against.
+        if let Some(pipeline) = &self.pipeline {
+            let agent_folders: std::collections::BTreeSet<&str> =
+                self.agents.iter().map(|a| a.folder.as_str()).collect();
+            let server_ids: std::collections::BTreeSet<&str> =
+                self.mcp_servers.iter().map(|s| s.id.as_str()).collect();
+            crate::pipeline::validate(pipeline, &server_ids, &agent_folders)?;
+        }
+
         // Locale-tag keys. Every `*_i18n` map is keyed by a BCP-47 tag in its
         // canonical casing; a misspelled or wrongly-cased key parses fine and
         // simply never matches a lookup, so the translation goes missing
@@ -1886,6 +1909,7 @@ mod tests {
             permissions: Vec::new(),
             scene: None,
             twin: None,
+            pipeline: None,
             extra: BTreeMap::new(),
         }
     }
@@ -2575,6 +2599,13 @@ summary = "s"
 
 [twin]
 scheme = "mirror"
+
+[pipeline]
+
+[[pipeline.nodes]]
+kind = "a_b"
+summary = "s"
+handler = "host"
 "#
     }
 
@@ -2616,7 +2647,7 @@ scheme = "mirror"
             serialized, registered,
             "struct fields and registry rows must be the same set"
         );
-        assert_eq!(registered.len(), 28);
+        assert_eq!(registered.len(), 29);
     }
 
     #[test]
@@ -2626,7 +2657,7 @@ scheme = "mirror"
         // And the gate still refuses an unknown key by name, with the
         // registry in the loop rather than a bare "extra is non-empty".
         // Inserted at the TOP: appended at the end it would land inside the
-        // fixture's last table (`[twin]`) and be refused by that table's own
+        // fixture's last table (`[pipeline]`) and be refused by that table's own
         // `deny_unknown_fields` instead of the root gate.
         let raw = every_section_manifest_toml().replacen(
             "schema = 1\n",
@@ -2722,12 +2753,12 @@ scheme = "mirror"
     fn every_schema_one_section_still_parses_and_validates() {
         // The gate must not refuse a section schema 1 defines. This fixture
         // carries the shapes most likely to collide with the capture --
-        // attributes (`venue`, `class`), a map table (`title_i18n`) and the two
-        // newest optional tables (`[[scene.kinds]]`, `[twin]`) -- and asserts
+        // attributes (`venue`, `class`), a map table (`title_i18n`) and the
+        // newest optional tables (`[[scene.kinds]]`, `[twin]`, `[pipeline]`) -- and asserts
         // `extra` stays EMPTY (every key matched a declared field). The
         // remaining root keys are covered by the factory-built tests and by the
         // 25-manifest corpus scan through the real CLI.
-        let raw = "\nschema = 1\nid = \"acme\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\nvenue = \"both\"\nclass = \"plugin\"\n\n[title_i18n]\nen = \"A\"\n\n[[scene.kinds]]\nkind = \"a.b\"\nsummary = \"s\"\n\n[twin]\nscheme = \"mirror\"\n";
+        let raw = "\nschema = 1\nid = \"acme\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\nvenue = \"both\"\nclass = \"plugin\"\n\n[title_i18n]\nen = \"A\"\n\n[[scene.kinds]]\nkind = \"a.b\"\nsummary = \"s\"\n\n[twin]\nscheme = \"mirror\"\n\n[pipeline]\n\n[[pipeline.nodes]]\nkind = \"a_b\"\nsummary = \"s\"\nhandler = \"host\"\n";
         let manifest: PluginManifest = toml::from_str(raw).expect("a schema-1 manifest must parse");
         assert!(
             manifest.extra.is_empty(),
