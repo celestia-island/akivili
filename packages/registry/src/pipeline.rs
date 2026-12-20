@@ -250,6 +250,13 @@ impl From<Handler> for String {
     }
 }
 
+/// One-field wrapper so the budget is measured in the manifest wire form:
+/// `[pipeline]` plus `[[pipeline.nodes]]` / `[[pipeline.nodes.inputs]]`.
+#[derive(Serialize)]
+struct WireSection<'a> {
+    pipeline: &'a PipelineSection,
+}
+
 /// Validates the section against this manifest's declared servers and
 /// agents. Pure: the caller passes the two id sets, so the rule is
 /// testable without a whole manifest.
@@ -265,8 +272,12 @@ pub(crate) fn validate(
         )));
     }
     // The byte budget is measured on what actually lands on the wire, so a
-    // bounded element count cannot be defeated by unbounded strings.
-    let wire_bytes = toml::to_string(section)
+    // bounded element count cannot be defeated by unbounded strings. The
+    // measurement wraps the section under its manifest key, because the
+    // headers (`[[pipeline.nodes]]`, `[[pipeline.nodes.inputs]]`) are what
+    // the consumer actually receives; serialising the bare section would
+    // under-count every header by the `pipeline.` prefix.
+    let wire_bytes = toml::to_string(&WireSection { pipeline: section })
         .map_err(|e| RegistryError::InvalidManifest(format!("[pipeline] does not serialise: {e}")))?
         .len();
     if wire_bytes > MAX_PIPELINE_SECTION_BYTES {
@@ -806,6 +817,11 @@ handler = "host"
             .map(|i| format!("{{ id = \"p{i}\", type = \"text\" }}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let eight = (0..MAX_CAPABILITIES_PER_NODE)
+            .map(|i| format!("\"cap.{i}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parse_ok(&node_with(&format!("capabilities = [{eight}]")));
         parse_ok(&node_with(&format!("inputs = [{ports}]")));
         parse_ok(&node_with(&format!("outputs = [{ports}]")));
         let params = (0..MAX_PARAMS_PER_NODE)
@@ -850,7 +866,8 @@ handler = "host"
     }
 
     /// The element caps bound count, not size: the section must also fit the
-    /// byte budget as it lands on the wire.
+    /// byte budget in the manifest wire form (the headers carry the
+    /// `pipeline.` prefix, so a bare-section measurement would under-count).
     #[test]
     fn the_section_has_a_wire_byte_budget() {
         let mut text = String::from("[pipeline]\n");
@@ -862,6 +879,28 @@ handler = "host"
         }
         let err = validate_err(&text);
         assert!(err.contains("bytes (cap is 16384)"), "{err}");
+        // The budget is the manifest form, not the bare section: the wrapper
+        // is strictly larger (every header gains the `pipeline.` prefix).
+        let one = PipelineSection {
+            nodes: vec![PipelineNodeSpec {
+                kind: "a_b".into(),
+                summary: "s".into(),
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                params: Vec::new(),
+                capabilities: Vec::new(),
+                handler: Handler::Host,
+            }],
+        };
+        let bare = toml::to_string(&one).expect("bare section serialises");
+        let wire = toml::to_string(&WireSection { pipeline: &one }).expect("wire form serialises");
+        // toml writes the wrapper table transparently: the table header only
+        // appears when the section has no nodes, and the node header carries
+        // the manifest path either way. Both are what the consumer receives.
+        assert!(
+            wire.len() > bare.len() && wire.contains("[[pipeline.nodes]]"),
+            "wire {wire:?} vs bare {bare:?}"
+        );
         // The same 64 nodes with short summaries fit.
         let mut small = String::from("[pipeline]\n");
         for i in 0..MAX_PIPELINE_NODES {
