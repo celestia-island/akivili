@@ -2657,7 +2657,7 @@ handler = "host"
         // And the gate still refuses an unknown key by name, with the
         // registry in the loop rather than a bare "extra is non-empty".
         // Inserted at the TOP: appended at the end it would land inside the
-        // fixture's last table (`[twin]`) and be refused by that table's own
+        // fixture's last table (`[pipeline]`) and be refused by that table's own
         // `deny_unknown_fields` instead of the root gate.
         let raw = every_section_manifest_toml().replacen(
             "schema = 1\n",
@@ -2753,12 +2753,12 @@ handler = "host"
     fn every_schema_one_section_still_parses_and_validates() {
         // The gate must not refuse a section schema 1 defines. This fixture
         // carries the shapes most likely to collide with the capture --
-        // attributes (`venue`, `class`), a map table (`title_i18n`) and the two
-        // newest optional tables (`[[scene.kinds]]`, `[twin]`) -- and asserts
+        // attributes (`venue`, `class`), a map table (`title_i18n`) and the
+        // newest optional tables (`[[scene.kinds]]`, `[twin]`, `[pipeline]`) -- and asserts
         // `extra` stays EMPTY (every key matched a declared field). The
         // remaining root keys are covered by the factory-built tests and by the
         // 25-manifest corpus scan through the real CLI.
-        let raw = "\nschema = 1\nid = \"acme\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\nvenue = \"both\"\nclass = \"plugin\"\n\n[title_i18n]\nen = \"A\"\n\n[[scene.kinds]]\nkind = \"a.b\"\nsummary = \"s\"\n\n[twin]\nscheme = \"mirror\"\n";
+        let raw = "\nschema = 1\nid = \"acme\"\nversion = \"1.0.0\"\nprovider = \"p\"\nform = \"web.resource\"\nvenue = \"both\"\nclass = \"plugin\"\n\n[title_i18n]\nen = \"A\"\n\n[[scene.kinds]]\nkind = \"a.b\"\nsummary = \"s\"\n\n[twin]\nscheme = \"mirror\"\n\n[pipeline]\n\n[[pipeline.nodes]]\nkind = \"a_b\"\nsummary = \"s\"\nhandler = \"host\"\n";
         let manifest: PluginManifest = toml::from_str(raw).expect("a schema-1 manifest must parse");
         assert!(
             manifest.extra.is_empty(),

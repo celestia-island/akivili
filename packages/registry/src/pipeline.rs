@@ -17,7 +17,7 @@
 //! inputs = [{ id = "prompt", type = "text", required = true }]
 //! outputs = [{ id = "image", type = "image" }]
 //! params = [{ name = "size", type = "string" }]
-//! capability = "gen.image"
+//! capabilities = ["gen.image"]
 //! handler = "mcp:produce-tools"
 //! ```
 //!
@@ -26,13 +26,16 @@
 //!
 //! - **Bounded shape, no regular expressions in the payload.** Port types
 //!   and parameter types come from closed vocabularies; every list has a
-//!   cap; a parameter is `name` + `type` + `required` and nothing else. The
-//!   REA incident's lesson — a schema surface that can grow without bound —
-//!   cannot recur through this section.
+//!   cap; a parameter is `name` + `type` + `required` and nothing else; a
+//!   summary is one line of at most 256 characters; and the whole section,
+//!   as it lands on the wire, must fit in 16 KiB. The REA incident's lesson
+//!   — a schema surface that can grow without bound — cannot recur through
+//!   this section.
 //! - **Every cross-reference resolves inside this manifest.** A handler is
 //!   `host`, `mcp:<server-id>` naming a declared `[[mcp_servers]]` entry, or
-//!   `agent:<folder>` naming a declared `[[agents]]` folder — the same rule
-//!   `[[agent_tools]]` origins follow.
+//!   `agent:<folder>` naming a declared `[[agents]]` folder — the one rule
+//!   every cross-reference in a manifest follows (it must resolve here; the
+//!   `[[agent_tools]]` origin vocabulary is a different, narrower set).
 //! - **Unknown keys are refused by name**, at the section, the node, the
 //!   port and the parameter, so a misspelled key cannot silently drop a
 //!   declaration.
@@ -50,6 +53,12 @@ pub const MAX_PIPELINE_NODES: usize = 64;
 pub const MAX_PORTS_PER_SIDE: usize = 16;
 /// Cap on parameters per node.
 pub const MAX_PARAMS_PER_NODE: usize = 32;
+/// Cap on capability tags per node.
+pub const MAX_CAPABILITIES_PER_NODE: usize = 8;
+/// Cap on a node summary: characters, and a single line.
+pub const MAX_SUMMARY_LEN: usize = 256;
+/// Cap on the whole section as it lands on the wire (the TOML text).
+pub const MAX_PIPELINE_SECTION_BYTES: usize = 16 * 1024;
 
 const MAX_KIND_LEN: usize = 64;
 const MAX_ID_LEN: usize = 32;
@@ -83,10 +92,13 @@ pub struct PipelineNodeSpec {
     /// Parameters the node accepts. Empty default = none.
     #[serde(default)]
     pub params: Vec<PipelineParamSpec>,
-    /// The host capability a node of this kind needs to run (free
-    /// dotted-kebab string, e.g. `gen.image`). Absent = none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capability: Option<String>,
+    /// Executor-side feature tags a node of this kind needs to run (e.g.
+    /// `gen.image`): each `^[a-z0-9]+([._:-][a-z0-9]+)*$` (<= 64 chars), at
+    /// most 8, unique. These name what the *executor* must provide — not the
+    /// manifest's grant vocabulary — so the consumer resolves them against
+    /// its own capability table. Empty = none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
     /// What executes a node of this kind.
     pub handler: Handler,
 }
@@ -176,6 +188,8 @@ pub enum ParamType {
     Boolean,
     /// A list of strings.
     StringArray,
+    /// A string-to-string map (e.g. request headers); nothing nested.
+    StringMap,
 }
 
 /// What executes a node kind.
@@ -205,17 +219,23 @@ impl TryFrom<String> for Handler {
     type Error = String;
 
     fn try_from(raw: String) -> Result<Self, Self::Error> {
-        let trimmed = raw.trim();
-        if let Some(id) = trimmed.strip_prefix("mcp:").filter(|id| !id.is_empty()) {
+        // Strict, like every sibling field: surrounding whitespace is not
+        // trimmed, because a silent rewrite on round trip is a wire change.
+        if raw.trim() != raw {
+            return Err(format!(
+                "handler must be host | mcp:<server-id> | agent:<folder> (got {raw:?})"
+            ));
+        }
+        if let Some(id) = raw.strip_prefix("mcp:").filter(|id| !id.is_empty()) {
             return Ok(Self::Mcp(id.to_string()));
         }
-        if let Some(folder) = trimmed
+        if let Some(folder) = raw
             .strip_prefix("agent:")
             .filter(|folder| !folder.is_empty())
         {
             return Ok(Self::Agent(folder.to_string()));
         }
-        if trimmed == "host" {
+        if raw == "host" {
             return Ok(Self::Host);
         }
         Err(format!(
@@ -244,6 +264,16 @@ pub(crate) fn validate(
             section.nodes.len()
         )));
     }
+    // The byte budget is measured on what actually lands on the wire, so a
+    // bounded element count cannot be defeated by unbounded strings.
+    let wire_bytes = toml::to_string(section)
+        .map_err(|e| RegistryError::InvalidManifest(format!("[pipeline] does not serialise: {e}")))?
+        .len();
+    if wire_bytes > MAX_PIPELINE_SECTION_BYTES {
+        return Err(RegistryError::InvalidManifest(format!(
+            "[pipeline] serialises to {wire_bytes} bytes (cap is {MAX_PIPELINE_SECTION_BYTES})"
+        )));
+    }
     let mut seen_kinds = std::collections::BTreeSet::new();
     for node in &section.nodes {
         if !is_kind(&node.kind) {
@@ -261,6 +291,12 @@ pub(crate) fn validate(
         if node.summary.trim().is_empty() {
             return Err(RegistryError::InvalidManifest(format!(
                 "pipeline node '{}' carries an empty summary",
+                node.kind
+            )));
+        }
+        if node.summary.chars().count() > MAX_SUMMARY_LEN || node.summary.contains(['\n', '\r']) {
+            return Err(RegistryError::InvalidManifest(format!(
+                "pipeline node '{}' summary must be a single line of at most {MAX_SUMMARY_LEN} characters",
                 node.kind
             )));
         }
@@ -304,15 +340,27 @@ pub(crate) fn validate(
             }
         }
 
-        if let Some(capability) = node
-            .capability
-            .as_deref()
-            .filter(|capability| !is_capability(capability))
-        {
+        if node.capabilities.len() > MAX_CAPABILITIES_PER_NODE {
             return Err(RegistryError::InvalidManifest(format!(
-                "pipeline node '{}' capability '{}' must match ^[a-z0-9]+([._:-][a-z0-9]+)*$ (<= {MAX_CAPABILITY_LEN} chars)",
-                node.kind, capability
+                "pipeline node '{}' declares {} capabilities (cap is {MAX_CAPABILITIES_PER_NODE})",
+                node.kind,
+                node.capabilities.len()
             )));
+        }
+        let mut seen_capabilities = std::collections::BTreeSet::new();
+        for capability in &node.capabilities {
+            if !is_capability(capability) {
+                return Err(RegistryError::InvalidManifest(format!(
+                    "pipeline node '{}' capability '{}' must match ^[a-z0-9]+([._:-][a-z0-9]+)*$ (<= {MAX_CAPABILITY_LEN} chars)",
+                    node.kind, capability
+                )));
+            }
+            if !seen_capabilities.insert(capability.as_str()) {
+                return Err(RegistryError::InvalidManifest(format!(
+                    "duplicate capability '{}' on pipeline node '{}'",
+                    capability, node.kind
+                )));
+            }
         }
 
         match &node.handler {
@@ -438,7 +486,7 @@ summary = "Text → image"
 inputs = [{ id = "prompt", type = "text", required = true }]
 outputs = [{ id = "image", type = "image" }]
 params = [{ name = "size", type = "string" }, { name = "n", type = "number", required = true }]
-capability = "gen.image"
+capabilities = ["gen.image", "gen.video"]
 handler = "mcp:produce-tools"
 
 [[pipeline.nodes]]
@@ -492,7 +540,7 @@ handler = "host"
         assert_eq!(first.kind, "text_to_image");
         assert_eq!(first.handler, Handler::Mcp("produce-tools".into()));
         assert_eq!(first.handler.as_str(), "mcp:produce-tools");
-        assert_eq!(first.capability.as_deref(), Some("gen.image"));
+        assert_eq!(first.capabilities, ["gen.image", "gen.video"]);
         assert_eq!(first.inputs[0].r#type, PortType::Text);
         assert!(first.inputs[0].required);
         assert_eq!(first.outputs[0].r#type, PortType::Image);
@@ -500,6 +548,12 @@ handler = "host"
         assert!(!first.params[0].required, "required defaults to false");
         assert!(first.params[1].required);
 
+        // An input port without `required` defaults to false, exactly like a param.
+        assert!(pipeline.nodes[1].inputs[0].required);
+        assert!(
+            !pipeline.nodes[1].inputs[1].required,
+            "required defaults to false on input ports too"
+        );
         assert_eq!(
             pipeline.nodes[1].handler,
             Handler::Agent("generator".into())
@@ -526,6 +580,10 @@ handler = "host"
 
     #[test]
     fn an_empty_section_is_legal_at_this_layer() {
+        // Some(empty) is a wire state distinct from None: it must stay visible
+        // on serialisation, like [scene] and [twin] do.
+        let text = toml::to_string(&parse_ok("[pipeline]")).expect("serialises");
+        assert!(text.contains("[pipeline]"), "{text}");
         assert!(
             parse_ok("[pipeline]")
                 .pipeline
@@ -546,8 +604,13 @@ handler = "host"
 
     #[test]
     fn unknown_keys_are_refused_by_name_at_every_level() {
-        let cases: [(&str, String, &str); 5] = [
-            ("section", "[pipeline]\nnodes = 1\n".into(), "nodes"),
+        let cases: [(&str, String, &str); 6] = [
+            ("section", "[pipeline]\ntypo = 1\n".into(), "typo"),
+            (
+                "input port as a sub-table",
+                node_with("[[pipeline.nodes.inputs]]\nid = \"x\"\ntype = \"text\"\ntypo = 1\n"),
+                "typo",
+            ),
             ("node", node_with("typo = 1"), "typo"),
             (
                 "input port",
@@ -588,13 +651,19 @@ handler = "host"
         assert!(err.to_string().contains("host | mcp:"), "{err}");
         let bare = node_with("").replace("handler = \"host\"", "handler = \"mcp:\"");
         assert!(parse(&bare).is_err(), "an empty server id must not parse");
+        for padded in [" host ", " mcp:produce-tools", "agent:generator "] {
+            let text =
+                node_with("").replace("handler = \"host\"", &format!("handler = \"{padded}\""));
+            let err = parse(&text).expect_err("a padded handler must not parse");
+            assert!(err.to_string().contains("host | mcp:"), "{err}");
+        }
     }
 
     // ── validate: shape, uniqueness, caps, cross-references ────────────
 
     #[test]
     fn bad_kind_shapes_are_refused_by_name() {
-        for kind in ["", "A", "a..b", "a_b-", "a b"] {
+        for kind in ["", "A", "a..b", "a_b-", "a b", ".a_b", "_a", "-a"] {
             let text = format!(
                 "[pipeline]\n[[pipeline.nodes]]\nkind = \"{kind}\"\nsummary = \"s\"\nhandler = \"host\"\n"
             );
@@ -636,8 +705,15 @@ handler = "host"
         parse_ok(&node_with(
             "inputs = [{ id = \"x\", type = \"text\" }]\noutputs = [{ id = \"x\", type = \"text\" }]",
         ));
-        let bad = node_with("outputs = [{ id = \"Bad-Id\", type = \"text\" }]");
-        assert!(validate_err(&bad).contains("output port id 'Bad-Id'"));
+        for bad_id in ["Bad-Id", "Bad", "badID"] {
+            let bad = node_with(&format!(
+                "outputs = [{{ id = \"{bad_id}\", type = \"text\" }}]"
+            ));
+            assert!(
+                validate_err(&bad).contains("output port id '"),
+                "{bad_id:?}"
+            );
+        }
         let many = node_with(&format!(
             "outputs = [{}]",
             (0..=MAX_PORTS_PER_SIDE)
@@ -654,8 +730,12 @@ handler = "host"
             "params = [{ name = \"p\", type = \"string\" }, { name = \"p\", type = \"number\" }]",
         );
         assert!(validate_err(&dup).contains("duplicate param 'p'"));
-        let bad = node_with("params = [{ name = \"p-1\", type = \"string\" }]");
-        assert!(validate_err(&bad).contains("param name 'p-1'"));
+        for bad_name in ["p-1", "P", "pName"] {
+            let bad = node_with(&format!(
+                "params = [{{ name = \"{bad_name}\", type = \"string\" }}]"
+            ));
+            assert!(validate_err(&bad).contains("param name '"), "{bad_name:?}");
+        }
         let many = node_with(&format!(
             "params = [{}]",
             (0..=MAX_PARAMS_PER_NODE)
@@ -679,14 +759,128 @@ handler = "host"
 
     #[test]
     fn capabilities_are_shape_checked() {
-        parse_ok(&node_with("capability = \"gen.image\""));
-        for bad_capability in ["Gen Image", "gen..image", "gen.", "gen: image"] {
-            let bad = node_with(&format!("capability = \"{bad_capability}\""));
+        parse_ok(&node_with("capabilities = [\"gen.image\", \"gen.video\"]"));
+        // Absent = none, and the field does not land on the wire.
+        let bare = parse_ok(&node_with("")).pipeline.expect("present").nodes;
+        assert!(bare[0].capabilities.is_empty());
+        for bad_capability in [
+            "Gen Image",
+            "gen..image",
+            "gen.",
+            "gen: image",
+            ".gen",
+            "_gen",
+        ] {
+            let bad = node_with(&format!("capabilities = [\"{bad_capability}\"]"));
             assert!(
                 validate_err(&bad).contains("capability '"),
                 "{bad_capability:?}"
             );
         }
+        let dup = node_with("capabilities = [\"gen.image\", \"gen.image\"]");
+        assert!(validate_err(&dup).contains("duplicate capability 'gen.image'"));
+        let many = node_with(&format!(
+            "capabilities = [{}]",
+            (0..=MAX_CAPABILITIES_PER_NODE)
+                .map(|i| format!("\"cap.{i}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        assert!(validate_err(&many).contains("capabilities (cap is 8)"));
+    }
+
+    /// Exact-cap values are accepted and cap+1 refused, on both port sides —
+    /// a stricter cap must not survive the suite either.
+    #[test]
+    fn caps_accept_exactly_at_the_boundary() {
+        let kind = "a".repeat(MAX_KIND_LEN);
+        parse_ok(&format!(
+            "[pipeline]\n[[pipeline.nodes]]\nkind = \"{kind}\"\nsummary = \"s\"\nhandler = \"host\"\n"
+        ));
+        let id = "p".repeat(MAX_ID_LEN);
+        let cap = "c".repeat(MAX_CAPABILITY_LEN);
+        parse_ok(&node_with(&format!(
+            "inputs = [{{ id = \"{id}\", type = \"text\" }}]\noutputs = [{{ id = \"{id}\", type = \"text\" }}]\nparams = [{{ name = \"{id}\", type = \"string\" }}]\ncapabilities = [\"{cap}\"]"
+        )));
+        let ports = (0..MAX_PORTS_PER_SIDE)
+            .map(|i| format!("{{ id = \"p{i}\", type = \"text\" }}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parse_ok(&node_with(&format!("inputs = [{ports}]")));
+        parse_ok(&node_with(&format!("outputs = [{ports}]")));
+        let params = (0..MAX_PARAMS_PER_NODE)
+            .map(|i| format!("{{ name = \"p{i}\", type = \"string\" }}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parse_ok(&node_with(&format!("params = [{params}]")));
+        let mut sixty_four = String::from("[pipeline]\n");
+        for i in 0..MAX_PIPELINE_NODES {
+            sixty_four.push_str(&format!(
+                "[[pipeline.nodes]]\nkind = \"n_{i}\"\nsummary = \"s\"\nhandler = \"host\"\n\n"
+            ));
+        }
+        parse_ok(&sixty_four);
+
+        // Input side has its own cap.
+        let seventeen = (0..=MAX_PORTS_PER_SIDE)
+            .map(|i| format!("{{ id = \"p{i}\", type = \"text\" }}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(
+            validate_err(&node_with(&format!("inputs = [{seventeen}]")))
+                .contains("more than 16 ports")
+        );
+    }
+
+    #[test]
+    fn summaries_are_single_line_and_bounded() {
+        let long = "s".repeat(MAX_SUMMARY_LEN);
+        parse_ok(&node_with("").replace("summary = \"s\"", &format!("summary = \"{long}\"")));
+        let too_long = "s".repeat(MAX_SUMMARY_LEN + 1);
+        assert!(
+            validate_err(
+                &node_with("").replace("summary = \"s\"", &format!("summary = \"{too_long}\""))
+            )
+            .contains("at most 256 characters")
+        );
+        assert!(
+            validate_err(&node_with("").replace("summary = \"s\"", "summary = \"two\\nlines\""))
+                .contains("single line")
+        );
+    }
+
+    /// The element caps bound count, not size: the section must also fit the
+    /// byte budget as it lands on the wire.
+    #[test]
+    fn the_section_has_a_wire_byte_budget() {
+        let mut text = String::from("[pipeline]\n");
+        for i in 0..MAX_PIPELINE_NODES {
+            text.push_str(&format!(
+                "[[pipeline.nodes]]\nkind = \"n_{i}\"\nsummary = \"{}\"\nhandler = \"host\"\n\n",
+                "s".repeat(MAX_SUMMARY_LEN)
+            ));
+        }
+        let err = validate_err(&text);
+        assert!(err.contains("bytes (cap is 16384)"), "{err}");
+        // The same 64 nodes with short summaries fit.
+        let mut small = String::from("[pipeline]\n");
+        for i in 0..MAX_PIPELINE_NODES {
+            small.push_str(&format!(
+                "[[pipeline.nodes]]\nkind = \"n_{i}\"\nsummary = \"s\"\nhandler = \"host\"\n\n"
+            ));
+        }
+        parse_ok(&small);
+    }
+
+    #[test]
+    fn string_map_params_express_headers() {
+        let pipeline = parse_ok(&node_with(
+            "params = [{ name = \"headers\", type = \"string_map\", required = true }]",
+        ))
+        .pipeline
+        .expect("present");
+        assert_eq!(pipeline.nodes[0].params[0].r#type, ParamType::StringMap);
+        assert!(pipeline.nodes[0].params[0].required);
     }
 
     #[test]
