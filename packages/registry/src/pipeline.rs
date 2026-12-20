@@ -31,11 +31,13 @@
 //!   as it lands on the wire, must fit in 16 KiB. The REA incident's lesson
 //!   — a schema surface that can grow without bound — cannot recur through
 //!   this section.
-//! - **A handler names a declaration inside this manifest.** A handler is
-//!   `host`, `mcp:<server-id>` naming a declared `[[mcp_servers]]` entry, or
-//!   `agent:<folder>` naming a declared `[[agents]]` folder — the one rule
-//!   every cross-reference in a manifest follows (it must resolve here; the
-//!   `[[agent_tools]]` origin vocabulary is a different, narrower set).
+//! - **A handler resolves against this manifest.** `host` runs in the host
+//!   itself; `mcp:<server-id>` must name a declared `[[mcp_servers]]` entry,
+//!   and `agent:<folder>` a declared `[[agents]]` folder. This is not the
+//!   `[[agent_tools]]` origin vocabulary (`host | js | mcp:<id>`): the two
+//!   sets differ — `js` exists only there, `agent:` only here — and other
+//!   manifest cross-references (`requires-contract`, `[[dependencies]]`)
+//!   deliberately point outside this file.
 //! - **Unknown keys are refused by name**, at the section, the node, the
 //!   port and the parameter, so a misspelled key cannot silently drop a
 //!   declaration.
@@ -909,12 +911,10 @@ handler = "host"
         }
         let err = validate_err(&edge);
         assert!(err.contains("bytes (cap is 16384)"), "{err}");
-        let parsed: PipelineSection = toml::from_str(
-            &edge
-                .replace("[pipeline]\n", "pipeline = { }\n")
-                .replace("[[pipeline.nodes]]", ""),
-        )
-        .unwrap_or_default();
+        let parsed = parse(&edge).expect("the edge fixture parses as a manifest");
+        let parsed = parsed
+            .pipeline
+            .expect("the edge fixture carries the section");
         let bare_edge = toml::to_string(&parsed).expect("bare edge serialises");
         assert!(
             bare_edge.len() <= MAX_PIPELINE_SECTION_BYTES,
