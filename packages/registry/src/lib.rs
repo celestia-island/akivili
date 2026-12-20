@@ -111,6 +111,7 @@ pub mod kinds;
 pub mod lanes;
 pub mod manifest;
 pub mod pack;
+pub mod pipeline;
 pub mod registry;
 pub mod store;
 pub mod trust;
@@ -134,5 +135,9 @@ pub use manifest::{
     TwinSection, UnknownVersionPolicy, UpgradeMode, UpgradeSection, UpgradeStrategy, Venue,
 };
 pub use pack::{PackError, PackReport, ResolvedKey, SIGNING_KEY_ENV};
+pub use pipeline::{
+    Handler, InputPortSpec, MAX_PARAMS_PER_NODE, MAX_PIPELINE_NODES, MAX_PORTS_PER_SIDE,
+    OutputPortSpec, ParamType, PipelineNodeSpec, PipelineParamSpec, PipelineSection, PortType,
+};
 pub use registry::{DEFAULT_MAX_PAYLOAD_BYTES, Registry, RegistryOptions};
 pub use store::{PluginRecord, Rejection, ScanResult};
