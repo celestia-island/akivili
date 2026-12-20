@@ -31,7 +31,7 @@
 //!   as it lands on the wire, must fit in 16 KiB. The REA incident's lesson
 //!   — a schema surface that can grow without bound — cannot recur through
 //!   this section.
-//! - **Every cross-reference resolves inside this manifest.** A handler is
+//! - **A handler names a declaration inside this manifest.** A handler is
 //!   `host`, `mcp:<server-id>` naming a declared `[[mcp_servers]]` entry, or
 //!   `agent:<folder>` naming a declared `[[agents]]` folder — the one rule
 //!   every cross-reference in a manifest follows (it must resolve here; the
@@ -774,6 +774,11 @@ handler = "host"
         // Absent = none, and the field does not land on the wire.
         let bare = parse_ok(&node_with("")).pipeline.expect("present").nodes;
         assert!(bare[0].capabilities.is_empty());
+        let bare_wire = toml::to_string(&WireSection {
+            pipeline: &parse_ok(&node_with("")).pipeline.expect("present"),
+        })
+        .expect("serialises");
+        assert!(!bare_wire.contains("capabilities"), "{bare_wire}");
         for bad_capability in [
             "Gen Image",
             "gen..image",
@@ -892,6 +897,30 @@ handler = "host"
                 handler: Handler::Host,
             }],
         };
+        // A fixture that only the manifest wire form rejects: the bare section
+        // fits the cap while the wrapped headers push it over, so measuring the
+        // bare section lets validate accept an over-budget manifest section.
+        let mut edge = String::from("[pipeline]\n");
+        for i in 0..MAX_PIPELINE_NODES {
+            edge.push_str(&format!(
+                "[[pipeline.nodes]]\nkind = \"n_{i}\"\nsummary = \"{}\"\nhandler = \"host\"\n\n",
+                "s".repeat(156)
+            ));
+        }
+        let err = validate_err(&edge);
+        assert!(err.contains("bytes (cap is 16384)"), "{err}");
+        let parsed: PipelineSection = toml::from_str(
+            &edge
+                .replace("[pipeline]\n", "pipeline = { }\n")
+                .replace("[[pipeline.nodes]]", ""),
+        )
+        .unwrap_or_default();
+        let bare_edge = toml::to_string(&parsed).expect("bare edge serialises");
+        assert!(
+            bare_edge.len() <= MAX_PIPELINE_SECTION_BYTES,
+            "fixture must be under the cap in bare form ({}), so only the wrapper rejects it",
+            bare_edge.len()
+        );
         let bare = toml::to_string(&one).expect("bare section serialises");
         let wire = toml::to_string(&WireSection { pipeline: &one }).expect("wire form serialises");
         // toml writes the wrapper table transparently: the table header only
