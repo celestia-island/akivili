@@ -8,6 +8,6 @@ on:
   workflow_dispatch:
 jobs:
   verify-versions:
-    uses: celestia-island/celestia-devtools/.github/workflows/verify-versions.yml@c45f1881e00cb55d0a2a1fcf57b28734ece119bb
+    uses: celestia-island/celestia-devtools/.github/workflows/verify-versions.yml@d306573024bdd43dd371896b6c8bca5d783b59de
     with:
-      devtools-ref: c45f1881e00cb55d0a2a1fcf57b28734ece119bb
+      devtools-ref: d306573024bdd43dd371896b6c8bca5d783b59de
